@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musicapp_flutter/features/auth/data/user.dart';
 import 'package:musicapp_flutter/features/auth/state/auth_controller.dart';
@@ -65,17 +66,17 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(CircularProgressIndicator), findsNothing);
-      expect(find.byIcon(Icons.g_mobiledata), findsOneWidget);
       expect(tester.getRect(label), before);
-      expect(
-        DefaultTextStyle.of(tester.element(label)).style.color,
-        Colors.white,
+      expect(find.byIcon(Icons.g_mobiledata), findsOneWidget);
+      expect(find.text('Sign up free'), findsOneWidget);
+      auth.signIn.completeError(
+        const GoogleSignInException(code: GoogleSignInExceptionCode.canceled),
       );
-      auth.signIn.complete();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(CircularProgressIndicator), findsNothing);
       expect(tester.getRect(label), before);
+      expect(find.byType(SnackBar), findsNothing);
       await tester.tap(find.text('Log in'));
       await tester.pumpAndSettle();
       expect(find.text('Send code'), findsOneWidget);

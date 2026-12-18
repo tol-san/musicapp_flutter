@@ -56,16 +56,8 @@ class AuthController extends AsyncNotifier<User?> {
     required String grant,
     required String password,
     required String name,
-    required bool news,
-    required bool sharing,
   }) async => _complete(
-    await _api.finishSignup(
-      grant: grant,
-      password: password,
-      name: name,
-      news: news,
-      sharing: sharing,
-    ),
+    await _api.finishSignup(grant: grant, password: password, name: name),
   );
 
   Future<void> signInWithGoogle() async {

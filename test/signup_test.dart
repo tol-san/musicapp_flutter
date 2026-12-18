@@ -29,14 +29,10 @@ class _Auth extends AuthController {
     required String grant,
     required String password,
     required String name,
-    required bool news,
-    required bool sharing,
   }) async {
     expect(grant, 'verified');
     expect(name, 'Tol');
-    expect(password, 'long enough');
-    expect(news, isTrue);
-    expect(sharing, isFalse);
+    expect(password, '12345678');
     state = AsyncData(
       User(id: 1, email: 'hello42@example.com', displayName: name),
     );
@@ -78,16 +74,16 @@ void main() {
       await enter('2468');
       await tester.tap(find.widgetWithText(FilledButton, 'Verify code'));
       await tester.pumpAndSettle();
-      await enter('short');
+      await enter('1234567');
       await tap('Next');
-      expect(find.text('Use at least 9 characters.'), findsOneWidget);
+      expect(find.text('Use at least 8 characters.'), findsOneWidget);
       await tester.tap(find.byTooltip('Show password'));
       await tester.pump();
       expect(
         tester.widget<TextField>(find.byType(TextField)).obscureText,
         isFalse,
       );
-      await enter('long enough');
+      await enter('12345678');
       await tap('Next');
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
@@ -96,11 +92,9 @@ void main() {
       await enter('Tol');
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
-      final news = find.textContaining('Please send me');
-      await tester.ensureVisible(news);
-      await tester.pumpAndSettle();
-      await tester.tap(news);
-      await tester.pump();
+      expect(find.text('Terms of Use'), findsNothing);
+      expect(find.text('Privacy Policy'), findsNothing);
+      expect(find.textContaining('Noise 7'), findsNothing);
       await tap('Create an Account');
       expect(find.text('Hello Tol'), findsOneWidget);
     });

@@ -39,18 +39,10 @@ class AuthApi {
     required String grant,
     required String password,
     required String name,
-    required bool news,
-    required bool sharing,
   }) async => _parse(
     await _dio.post(
       '/auth/signup/finish',
-      data: {
-        'grant': grant,
-        'password': password,
-        'display_name': name,
-        'news_opt_in': news,
-        'sharing_opt_in': sharing,
-      },
+      data: {'grant': grant, 'password': password, 'display_name': name},
     ),
   );
 

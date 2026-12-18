@@ -12,20 +12,13 @@ import '../state/auth_controller.dart';
 const _ink = Color(0xff0d2232);
 const _purple = Color(0xff57058e);
 const _outline = Color(0xff516d7e);
-const _muted = Color(0xff8b9eab);
 const _body = TextStyle(
   fontFamily: 'Poppins',
   fontSize: 15,
   height: 1.5,
   color: _ink,
 );
-const _small = TextStyle(
-  fontFamily: 'Poppins',
-  fontSize: 12,
-  height: 1.5,
-  color: _muted,
-  fontWeight: FontWeight.w500,
-);
+const _passwordHelp = 'Use at least 8 characters.';
 
 enum _Step {
   email('What’s your email?', 'Next'),
@@ -49,7 +42,7 @@ class _SignupPageState extends ConsumerState<SignupPage> {
   final _password = TextEditingController();
   final _name = TextEditingController();
   _Step _step = _Step.email;
-  bool _hidden = true, _news = false, _sharing = false, _busy = false;
+  bool _hidden = true, _busy = false;
   String? _error, _grant;
 
   @override
@@ -85,8 +78,8 @@ class _SignupPageState extends ConsumerState<SignupPage> {
       case _Step.code:
         if (_code.text.length != 4) return 'Enter all four digits.';
       case _Step.password:
-        if (_password.text.runes.length < 9) {
-          return 'Use at least 9 characters.';
+        if (_password.text.runes.length < 8) {
+          return _passwordHelp;
         }
         if (utf8.encode(_password.text).length > 72) {
           return 'Choose a shorter password (maximum 72 bytes).';
@@ -136,8 +129,6 @@ class _SignupPageState extends ConsumerState<SignupPage> {
               grant: _grant!,
               password: _password.text,
               name: _name.text.trim(),
-              news: _news,
-              sharing: _sharing,
             );
         return;
       }
@@ -238,7 +229,6 @@ class _SignupPageState extends ConsumerState<SignupPage> {
                               ],
                             ),
                           ),
-                          if (last) ..._policies(),
                         ],
                       ),
                     ),
@@ -305,7 +295,7 @@ class _SignupPageState extends ConsumerState<SignupPage> {
       _Step.password => (
         _password,
         'Password',
-        'Use more than 8 Characters.',
+        _passwordHelp,
         TextInputType.visiblePassword,
         AutofillHints.newPassword,
       ),
@@ -335,6 +325,9 @@ class _SignupPageState extends ConsumerState<SignupPage> {
             : TextCapitalization.none,
         autocorrect: false,
         enableSuggestions: !password,
+        onChanged: (_) {
+          if (_error != null) setState(() => _error = null);
+        },
         onSubmitted: (_) {
           if (_step != _Step.name) _submit();
         },
@@ -366,8 +359,10 @@ class _SignupPageState extends ConsumerState<SignupPage> {
               : null,
         ),
       ),
-      const SizedBox(height: 8),
-      Text(help, style: _body),
+      if (_error == null) ...[
+        const SizedBox(height: 8),
+        Text(help, style: _body),
+      ],
     ];
   }
 
@@ -400,73 +395,6 @@ class _SignupPageState extends ConsumerState<SignupPage> {
       ),
     ];
   }
-
-  List<Widget> _policies() => [
-    const Padding(
-      padding: EdgeInsets.fromLTRB(7, 28, 7, 48),
-      child: Divider(height: 1, color: Color(0xffe1e6e9)),
-    ),
-    Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 27),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Terms of Use',
-            style: _small.copyWith(color: const Color(0xff00afff)),
-          ),
-          const SizedBox(height: 20),
-          const Text(
-            'By tapping on “Create account”, you agree to the Harmony Terms of Use.',
-            style: _small,
-          ),
-          const SizedBox(height: 14),
-          const Text(
-            'To learn more about how Harmony collects, uses, shares and protects your personal data, please see the Harmony Privacy Policy.',
-            style: _small,
-          ),
-          const SizedBox(height: 28),
-          Text(
-            'Privacy Policy',
-            style: _small.copyWith(color: _ink, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 10),
-          _choice(
-            'Please send me news and offers from Noise 7.',
-            _news,
-            () => setState(() => _news = !_news),
-          ),
-          _choice(
-            'Share my registration data with Noise 7’s content providers for marketing purposes.',
-            _sharing,
-            () => setState(() => _sharing = !_sharing),
-          ),
-          const SizedBox(height: 12),
-        ],
-      ),
-    ),
-  ];
-
-  Widget _choice(String label, bool checked, VoidCallback toggle) => Semantics(
-    checked: checked,
-    child: InkWell(
-      onTap: _busy ? null : toggle,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 44),
-        child: Row(
-          children: [
-            Expanded(child: Text(label, style: _small)),
-            const SizedBox(width: 10),
-            Icon(
-              checked ? Icons.check_circle : Icons.radio_button_unchecked,
-              size: 26,
-              color: checked ? _purple : _muted,
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
 }
 
 // One editable field supports paste, backspace and OS one-time-code autofill.
