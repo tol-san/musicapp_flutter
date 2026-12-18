@@ -42,7 +42,7 @@ void main() {
   });
 
   for (final size in [const Size(375, 812), const Size(320, 568)]) {
-    testWidgets('Signed-out onboarding and login at $size', (tester) async {
+    testWidgets('Direct sign-in and back navigation at $size', (tester) async {
       await tester.binding.setSurfaceSize(size);
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final auth = _SignedOut();
@@ -52,27 +52,13 @@ void main() {
           child: const App(),
         ),
       );
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Personalised'), findsOneWidget);
-      await tester.tap(find.text('Next'));
-      await tester.pumpAndSettle();
-      expect(find.text('Sync and Explore'), findsOneWidget);
-      await tester.fling(find.byType(PageView), const Offset(280, 0), 900);
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Personalised'), findsOneWidget);
-      await tester.tap(find.text('Next'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Next'));
-      // The album artwork continuously schedules frames.
+      // The album wall animates continuously, so wait only for routing.
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(AlbumWall), findsOneWidget);
+      expect(find.byType(PageView), findsNothing);
+      expect(find.text('Next'), findsNothing);
       expect(find.text('Sign up free'), findsOneWidget);
-      await tester.fling(find.byType(PageView), const Offset(280, 0), 900);
-      await tester.pumpAndSettle();
-      expect(find.text('Sync and Explore'), findsOneWidget);
-      await tester.fling(find.byType(PageView), const Offset(-280, 0), 900);
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
       final label = find.text('Continue with Google');
       final before = tester.getRect(label);
       await tester.tap(label);
@@ -93,6 +79,11 @@ void main() {
       await tester.tap(find.text('Log in'));
       await tester.pumpAndSettle();
       expect(find.text('Send code'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Sign up free'), findsOneWidget);
+      expect(find.text('Next'), findsNothing);
     });
   }
 }

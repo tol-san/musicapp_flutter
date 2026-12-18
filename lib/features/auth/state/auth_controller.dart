@@ -1,12 +1,14 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_sign_in/google_sign_in.dart';
+
 import '../../../core/network/dio_client.dart';
 import '../data/auth_api.dart';
 import '../data/user.dart';
 
-final authControllerProvider =
-    AsyncNotifierProvider<AuthController, User?>(AuthController.new);
+final authControllerProvider = AsyncNotifierProvider<AuthController, User?>(
+  AuthController.new,
+);
 
 class AuthController extends AsyncNotifier<User?> {
   AuthApi get _api => ref.read(authApiProvider);
@@ -14,9 +16,10 @@ class AuthController extends AsyncNotifier<User?> {
   @override
   Future<User?> build() async {
     // any 401 from a protected endpoint => drop session
-    Future.microtask(() => ref
-        .read(unauthorizedCallbackProvider.notifier)
-        .state = _forceLogout);
+    Future.microtask(
+      () =>
+          ref.read(unauthorizedCallbackProvider.notifier).state = _forceLogout,
+    );
 
     final storage = ref.read(tokenStorageProvider);
     final token = await storage.read();
@@ -48,6 +51,22 @@ class AuthController extends AsyncNotifier<User?> {
 
   Future<void> verifyCode(String email, String code) async =>
       _complete(await _api.emailVerify(email, code));
+
+  Future<void> createAccount({
+    required String grant,
+    required String password,
+    required String name,
+    required bool news,
+    required bool sharing,
+  }) async => _complete(
+    await _api.finishSignup(
+      grant: grant,
+      password: password,
+      name: name,
+      news: news,
+      sharing: sharing,
+    ),
+  );
 
   Future<void> signInWithGoogle() async {
     final acct = await GoogleSignIn.instance.authenticate();

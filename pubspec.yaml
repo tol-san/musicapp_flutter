@@ -76,10 +76,6 @@ flutter:
 
   assets:
     - assets/images/onboarding/albums.png
-    - assets/images/onboarding/welcome.webp
-    - assets/images/onboarding/welcome_edges.webp
-    - assets/images/onboarding/explore.webp
-    - assets/images/onboarding/explore_edges.webp
   fonts:
     - family: Poppins
       fonts:

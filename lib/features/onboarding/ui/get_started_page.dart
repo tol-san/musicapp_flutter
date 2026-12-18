@@ -130,7 +130,7 @@ class _GetStartedPageState extends ConsumerState<GetStartedPage> {
                                 fontSize: 14,
                               ),
                             ),
-                            onPressed: () => context.push('/login'),
+                            onPressed: () => context.push('/signup'),
                             child: const Text('Sign up free'),
                           ),
                           const SizedBox(height: 12),
