@@ -8,6 +8,7 @@ import '../../features/auth/ui/login_page.dart';
 import '../../features/auth/ui/signup_page.dart';
 import '../../features/onboarding/ui/get_started_page.dart';
 import '../../features/music/studio_page.dart';
+import '../../features/music/home_page.dart';
 
 final routerProvider = Provider<GoRouter>((ref) {
   final refresh = ValueNotifier(0);
@@ -45,7 +46,14 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/code',
         builder: (_, s) => CodePage(email: s.extra as String),
       ),
-      GoRoute(path: '/', builder: (_, _) => const StudioPage()),
+      GoRoute(
+        path: '/',
+        builder: (context, _) => HomePage(
+          displayName: ref.read(authControllerProvider).value?.displayName,
+          onProfile: () => context.push('/studio'),
+        ),
+      ),
+      GoRoute(path: '/studio', builder: (_, _) => const StudioPage()),
     ],
   );
 });

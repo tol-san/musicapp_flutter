@@ -76,6 +76,7 @@ flutter:
 
   assets:
     - assets/images/onboarding/albums.png
+    - assets/images/home/
   fonts:
     - family: Poppins
       fonts:

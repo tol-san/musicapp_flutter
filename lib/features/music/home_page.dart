@@ -1,0 +1,592 @@
+import 'dart:math' as math;
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+part 'now_playing.dart';
+
+const _ink = Color(0xff102838);
+const _purple = Color(0xff57058e);
+const _white = Colors.white;
+const _inset = EdgeInsets.symmetric(horizontal: 18);
+const _bold = FontWeight.w600;
+
+typedef _Entry = (String, String, String);
+const _recent = [
+  ('vinyl', 'Something of Us', 'Playlist'),
+  ('ocean', 'Calmness', 'Playlist'),
+  ('drive', 'Night Drive', 'Playlist'),
+  ('flowers', 'Bloom', 'Album'),
+  ('guitar', 'Unplugged', 'Playlist'),
+];
+const _artists = [
+  ('artist5', 'VannDa', ''),
+  ('artist3', 'G-Devith', ''),
+  ('artist2', 'Tep Boprek', ''),
+  ('artist1', 'Kwan', ''),
+  ('artist4', 'Suly Pheng', ''),
+];
+const _mixes = [
+  ('pop', 'Pop Mix', 'Sabrina, Dua Lipa'),
+  ('chill', 'Chill Mix', 'Keshi, NIKI'),
+  ('artist4', 'K-Pop Mix', 'NewJeans, IVE'),
+  ('stage', 'Dance Mix', 'Zedd, Kygo'),
+];
+const _songs = [
+  ('pop', 'Monster', 'YOASOBI'),
+  ('city', 'Midnight City', 'M83'),
+  ('sunset', 'Golden Hour', 'JVKE'),
+  ('flowers', 'Every Summertime', 'NIKI'),
+];
+const _trending = [
+  ('stage', 'Time To Rise', 'VannDa, Master Kong Nay'),
+  ('live', 'How’s It Taste?', 'VannDa'),
+  ('guitar', 'Small World', 'Suly Pheng'),
+  ('pop', 'Top of the Lady', 'Tep Boprek'),
+];
+
+class HomePage extends StatelessWidget {
+  const HomePage({super.key, this.onProfile, this.displayName});
+  final String? displayName;
+  final VoidCallback? onProfile;
+
+  @override
+  Widget build(BuildContext context) => Theme(
+    data: Theme.of(context).copyWith(
+      textTheme: Theme.of(context).textTheme
+          .apply(fontFamily: 'Poppins', bodyColor: _ink, displayColor: _ink),
+    ),
+    child: Scaffold(
+      backgroundColor: const Color(0xfff6fbfe),
+      bottomNavigationBar: const _PlayerBar(),
+      body: SafeArea(
+        bottom: false,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: ListView(
+              padding: const EdgeInsets.symmetric(vertical: 18),
+              children: [
+                Padding(
+                  padding: _inset,
+                  child: Row(
+                    children: [
+                      IconButton(
+                        tooltip: 'Creator Studio',
+                        onPressed: onProfile,
+                        padding: EdgeInsets.zero,
+                        icon: const CircleAvatar(
+                          radius: 19,
+                          backgroundColor: Color(0xffff5969),
+                          child: _Art('profile', 36, round: true),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (displayName?.trim().isNotEmpty == true)
+                              Text(
+                                'Hello $displayName',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: _purple,
+                                  fontSize: 12,
+                                  fontWeight: _bold,
+                                ),
+                              ),
+                            const Text(
+                              'What’s your vibe today?',
+                              style: TextStyle(
+                                fontSize: 19,
+                                fontWeight: _bold,
+                                color: Color(0xff101116),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const _Section('Recently Played', _Shelf(_recent)),
+                const _Section('New Releases', _Release()),
+                const _Section(
+                  'Your Favorite Artists',
+                  _Shelf(_artists, artists: true),
+                ),
+                const _Section('Your Top Mixes', _Shelf(_mixes, mixes: true)),
+                const _Section('Recommended for You', _Tracks(_songs)),
+                const _Section(
+                  'Trending in Cambodia',
+                  _Tracks(_trending, ranked: true),
+                ),
+                const _Section(
+                  'Made for You',
+                  _Shelf([
+                    ('clouds', 'Fresh Finds', ''),
+                    ('road', 'On Repeat', ''),
+                    ('live', 'Weekend Hits', ''),
+                    ('stage', 'After Hours', ''),
+                  ]),
+                ),
+                const _Section(
+                  'Because You Like VannDa',
+                  _Shelf([
+                    ('city', 'Khmer Hip-Hop', ''),
+                    ('artist5', 'VannDa Radio', ''),
+                    ('neon', 'Phnom Penh', ''),
+                    ('vinyl', 'Rap Classics', ''),
+                  ]),
+                ),
+                const _Section('Mood & Activity', _Moods()),
+                const _Section(
+                  'Albums You Might Like',
+                  _Shelf([
+                    ('mountain', 'Horizons', ''),
+                    ('flowers', 'Wildflower', ''),
+                    ('forest', 'In the Woods', ''),
+                    ('ocean', 'Blue Hour', ''),
+                  ]),
+                ),
+                const _Section(
+                  'Discover Something New',
+                  _Tracks([
+                    ('chill', 'Soft Spot', 'Keshi'),
+                    ('drive', 'Drive', 'Oh Wonder'),
+                    ('ocean', 'Ocean Eyes', 'Billie Eilish'),
+                  ]),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _Art extends StatelessWidget {
+  const _Art(this.id, this.size, {this.round = false});
+  final String id;
+  final double size;
+  final bool round;
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(round ? size / 2 : 8),
+    child: Image.asset(
+      'assets/images/home/$id.jpg',
+      width: size,
+      height: size,
+      fit: BoxFit.cover,
+      excludeFromSemantics: true,
+    ),
+  );
+}
+
+class _Section extends StatelessWidget {
+  const _Section(this.title, this.child);
+  final String title;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(18, 24, 18, 9),
+        child: Text(
+          title,
+          style: const TextStyle(fontSize: 19, fontWeight: _bold),
+        ),
+      ),
+      child,
+    ],
+  );
+}
+
+class _Shelf extends StatelessWidget {
+  const _Shelf(this.entries, {this.artists = false, this.mixes = false});
+  final List<_Entry> entries;
+  final bool artists, mixes;
+  @override
+  Widget build(BuildContext context) {
+    final double size = artists ? 102 : 122;
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: _inset,
+      child: Row(
+        spacing: 12,
+        children: [
+          for (final (id, title, subtitle) in entries)
+            SizedBox(
+              width: size,
+              child: Column(
+                spacing: 6,
+                children: [
+                  if (mixes)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Stack(
+                        children: [
+                          _Art(id, size),
+                          Positioned.fill(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: const LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [Colors.black54, Colors.transparent],
+                                ),
+                                border: Border(
+                                  bottom: BorderSide(
+                                    width: 6,
+                                    color: switch (id) {
+                                      'pop' => const Color(0xffff777d),
+                                      'chill' => const Color(0xffffef76),
+                                      _ => const Color(0xff79efb3),
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            top: 10,
+                            left: 9,
+                            right: 4,
+                            child: Text(
+                              title,
+                              style: const TextStyle(
+                                color: _white,
+                                fontWeight: _bold,
+                                fontSize: 16,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    _Art(id, size, round: artists),
+                  Text(
+                    mixes ? subtitle : title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: mixes ? 12 : 13,
+                      color: mixes ? Colors.blueGrey : _ink,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Release extends StatelessWidget {
+  const _Release();
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: _inset,
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: ColoredBox(
+        color: _purple,
+        child: IntrinsicHeight(
+          child: Row(
+            children: [
+              Expanded(
+                flex: 2,
+                child: Image.asset(
+                  'assets/images/home/dance.jpg',
+                  fit: BoxFit.cover,
+                  height: 144,
+                ),
+              ),
+              const Expanded(
+                flex: 3,
+                child: Padding(
+                  padding: EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'I Don’t Miss You',
+                        style: TextStyle(
+                          fontSize: 17,
+                          color: _white,
+                          fontWeight: _bold,
+                        ),
+                      ),
+                      SizedBox(height: 4),
+                      Text(
+                        'Last of Us · Album',
+                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
+                      Spacer(),
+                      SizedBox(height: 10),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Icon(Icons.favorite_border_rounded, color: _white),
+                          Icon(
+                            Icons.play_circle_fill_rounded,
+                            color: _white,
+                            size: 36,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _Tracks extends StatelessWidget {
+  const _Tracks(this.entries, {this.ranked = false});
+  final List<_Entry> entries;
+  final bool ranked;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: _inset,
+    child: Column(
+      spacing: 12,
+      children: [
+        for (final (i, (id, title, artist)) in entries.indexed)
+          Row(
+            spacing: 12,
+            children: [
+              if (ranked)
+                Text(
+                  '0${i + 1}',
+                  style: const TextStyle(fontWeight: _bold, color: _purple),
+                ),
+              _Art(id, 48),
+              Expanded(child: _Labels(title, artist)),
+              const Icon(Icons.more_horiz_rounded, color: _ink),
+            ],
+          ),
+      ],
+    ),
+  );
+}
+
+class _Labels extends StatelessWidget {
+  const _Labels(this.title, this.subtitle, {this.light = false});
+  final String title, subtitle;
+  final bool light;
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontWeight: _bold, color: light ? _white : _ink),
+      ),
+      Text(
+        subtitle,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 12,
+          color: light ? Colors.white70 : Colors.blueGrey,
+        ),
+      ),
+    ],
+  );
+}
+
+class _Moods extends StatelessWidget {
+  const _Moods();
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: _inset,
+    child: GridView.count(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      padding: EdgeInsets.zero,
+      crossAxisCount: 2,
+      mainAxisSpacing: 10,
+      crossAxisSpacing: 10,
+      childAspectRatio: 2.5,
+      children: [
+        for (final (id, title) in const [
+          ('forest', 'Focus'),
+          ('ocean', 'Chill'),
+          ('drive', 'Driving'),
+          ('stage', 'Party'),
+        ])
+          Container(
+            alignment: Alignment.centerLeft,
+            padding: const EdgeInsets.only(left: 14),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              image: DecorationImage(
+                image: AssetImage('assets/images/home/$id.jpg'),
+                fit: BoxFit.cover,
+                colorFilter: const ColorFilter.mode(
+                  Colors.black45,
+                  BlendMode.darken,
+                ),
+              ),
+            ),
+            child: Text(
+              title,
+              style: const TextStyle(
+                color: _white,
+                fontSize: 16,
+                fontWeight: _bold,
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+class _PlayerBar extends StatefulWidget {
+  const _PlayerBar();
+  @override
+  State<_PlayerBar> createState() => _PlayerBarState();
+}
+
+class _PlayerBarState extends State<_PlayerBar> {
+  final player = _PreviewPlayer();
+  @override
+  void dispose() {
+    player.dispose();
+    super.dispose();
+  }
+
+  void openPlayer() => Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      fullscreenDialog: true,
+      builder: (_) => _NowPlaying(player),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => Container(
+    decoration: const BoxDecoration(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      gradient: LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [_purple, Color(0xff8200dc)],
+      ),
+    ),
+    child: SafeArea(
+      top: false,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListenableBuilder(
+            listenable: player,
+            builder: (context, _) {
+              final (art, title, artist) = player.track;
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: InkWell(
+                            onTap: openPlayer,
+                            child: Row(
+                              spacing: 10,
+                              children: [
+                                _Art(art, 44, round: true),
+                                Expanded(
+                                  child: _Labels(title, artist, light: true),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        _Control(
+                          'Previous',
+                          Icons.skip_previous_rounded,
+                          player.previous,
+                          size: 27,
+                        ),
+                        _Control(
+                          player.playing ? 'Pause' : 'Play',
+                          player.playing
+                              ? Icons.pause_circle_filled_rounded
+                              : Icons.play_circle_fill_rounded,
+                          player.togglePlaying,
+                          size: 40,
+                        ),
+                        _Control(
+                          'Next',
+                          Icons.skip_next_rounded,
+                          player.next,
+                          size: 27,
+                        ),
+                      ],
+                    ),
+                  ),
+                  LinearProgressIndicator(
+                    value: player.seconds / player.duration,
+                    minHeight: 2,
+                    color: _white,
+                    backgroundColor: Colors.white24,
+                  ),
+                ],
+              );
+            },
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              children: [
+                for (final (icon, title) in const [
+                  (Icons.home_rounded, 'Home'),
+                  (Icons.search_rounded, 'Search'),
+                  (Icons.library_music_outlined, 'Playlist'),
+                ])
+                  Expanded(
+                    child: Column(
+                      children: [
+                        Icon(
+                          icon,
+                          size: 26,
+                          color: title == 'Home' ? _white : Colors.white70,
+                        ),
+                        Text(
+                          title,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: title == 'Home' ? _white : Colors.white70,
+                            fontWeight: title == 'Home'
+                                ? _bold
+                                : FontWeight.normal,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
