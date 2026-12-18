@@ -1,85 +1,17 @@
 part of 'home_page.dart';
 
-// Shared by the two preview surfaces. No streaming or playback clock.
-class _PreviewPlayer extends ChangeNotifier {
-  int index = 0;
-  int seconds = 144;
-  bool playing = true, shuffle = false, repeat = false;
-  final favorites = <int>{};
-  _Entry get track => _songs[index];
-  int get duration => const [204, 243, 209, 215][index];
-  bool get liked => favorites.contains(index);
-  void togglePlaying() {
-    playing = !playing;
-    notifyListeners();
-  }
-
-  void toggleShuffle() {
-    shuffle = !shuffle;
-    notifyListeners();
-  }
-
-  void toggleRepeat() {
-    repeat = !repeat;
-    notifyListeners();
-  }
-
-  void toggleLike() {
-    if (!favorites.remove(index)) favorites.add(index);
-    notifyListeners();
-  }
-
-  void seek(double value) {
-    seconds = value.round();
-    notifyListeners();
-  }
-
-  void select(int value) {
-    index = value % _songs.length;
-    seconds = 0;
-    playing = true;
-    notifyListeners();
-  }
-
-  void previous() => select(index - 1);
-  void next() => select(
-    index + 1 + (shuffle ? math.Random().nextInt(_songs.length - 1) : 0),
-  );
-}
-
 String _time(int seconds) =>
     '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
 
 class _NowPlaying extends StatelessWidget {
   const _NowPlaying(this.player);
-  final _PreviewPlayer player;
+  final _Player player;
 
   void showQueue(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      useSafeArea: true,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            for (final (i, (art, title, artist)) in _songs.indexed)
-              ListTile(
-                leading: _Art(art, 44),
-                title: Text(title),
-                subtitle: Text(artist),
-                selected: i == player.index,
-                selectedColor: _purple,
-                trailing: i == player.index
-                    ? const Icon(Icons.graphic_eq_rounded)
-                    : null,
-                onTap: () {
-                  player.select(i);
-                  Navigator.pop(context);
-                },
-              ),
-          ],
-        ),
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => _Queue(player),
       ),
     );
   }
@@ -128,27 +60,30 @@ class _NowPlaying extends StatelessWidget {
                                 ),
                               ),
                               Expanded(
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Column(
-                                    children: [
-                                      Text(
-                                        title,
-                                        style: TextStyle(
-                                          fontSize: compact ? 26 : 31,
-                                          height: 1.25,
-                                          fontWeight: _bold,
-                                        ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: compact ? 25 : 30,
+                                        height: 1.25,
+                                        fontWeight: _bold,
                                       ),
-                                      Text(
-                                        artist,
-                                        style: const TextStyle(
-                                          fontSize: 14,
-                                          height: 1.5,
-                                        ),
+                                    ),
+                                    Text(
+                                      player.error ??
+                                          (player.busy ? 'Loading…' : artist),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 14,
+                                        height: 1.5,
                                       ),
-                                    ],
-                                  ),
+                                    ),
+                                  ],
                                 ),
                               ),
                               IconButton(
@@ -182,7 +117,11 @@ class _NowPlaying extends StatelessWidget {
                             child: Column(
                               children: [
                                 const Spacer(flex: 4),
-                                _Disc(art, diameter),
+                                _Disc(
+                                  art,
+                                  diameter,
+                                  spinning: player.playing && !player.busy,
+                                ),
                                 const Spacer(flex: 3),
                                 _Timeline(player),
                                 const Spacer(flex: 4),
@@ -296,7 +235,7 @@ class _NowPlaying extends StatelessWidget {
                                                         height: 12,
                                                       ),
                                                       const Text(
-                                                        'Lyrics are unavailable for this preview.',
+                                                        'Lyrics are unavailable.',
                                                       ),
                                                     ],
                                                   ),
@@ -352,8 +291,63 @@ class _NowPlaying extends StatelessWidget {
   );
 }
 
+class _SpinningCover extends StatefulWidget {
+  const _SpinningCover(this.art, this.spinning);
+  final String art;
+  final bool spinning;
+
+  @override
+  State<_SpinningCover> createState() => _SpinningCoverState();
+}
+
+class _SpinningCoverState extends State<_SpinningCover>
+    with SingleTickerProviderStateMixin {
+  late final turns = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 36),
+  );
+  bool reducedMotion = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    reducedMotion = MediaQuery.disableAnimationsOf(context);
+    syncRotation();
+  }
+
+  @override
+  void didUpdateWidget(_SpinningCover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    syncRotation();
+  }
+
+  void syncRotation() {
+    final rotate = widget.spinning && !reducedMotion;
+    if (rotate == turns.isAnimating) return;
+    if (rotate) {
+      turns.repeat();
+    } else {
+      turns.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    turns.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RotationTransition(
+    key: const ValueKey('cover-rotation'),
+    turns: turns,
+    child: RepaintBoundary(child: _cover(widget.art)),
+  );
+}
+
 class _Disc extends StatelessWidget {
-  const _Disc(this.art, this.size);
+  const _Disc(this.art, this.size, {required this.spinning});
+  final bool spinning;
   final String art;
   final double size;
   @override
@@ -370,41 +364,13 @@ class _Disc extends StatelessWidget {
         ),
       ],
     ),
-    child: ClipOval(
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          Image.asset(
-            'assets/images/home/$art.jpg',
-            fit: BoxFit.cover,
-            excludeFromSemantics: true,
-          ),
-          const DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topRight,
-                end: Alignment.bottomLeft,
-                colors: [
-                  Colors.transparent,
-                  Colors.transparent,
-                  Colors.white24,
-                  Colors.white24,
-                  Colors.transparent,
-                  Colors.transparent,
-                ],
-                stops: [0, .47, .47, .51, .51, 1],
-              ),
-            ),
-          ),
-        ],
-      ),
-    ),
+    child: ClipOval(child: _SpinningCover(art, spinning)),
   );
 }
 
 class _Timeline extends StatelessWidget {
   const _Timeline(this.player);
-  final _PreviewPlayer player;
+  final _Player player;
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 19),

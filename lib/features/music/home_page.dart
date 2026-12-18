@@ -1,8 +1,13 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:just_audio/just_audio.dart';
+
+import 'music_api.dart';
 part 'now_playing.dart';
+part 'listener.dart';
 
 const _ink = Color(0xff102838);
 const _purple = Color(0xff57058e);
@@ -44,10 +49,65 @@ const _trending = [
   ('pop', 'Top of the Lady', 'Tep Boprek'),
 ];
 
-class HomePage extends StatelessWidget {
-  const HomePage({super.key, this.onProfile, this.displayName});
+class HomePage extends StatefulWidget {
+  const HomePage({
+    super.key,
+    this.onProfile,
+    this.displayName,
+    this.api,
+    this.audio,
+  });
+  final MusicApi? api;
+  final AudioPlayer? audio;
   final String? displayName;
   final VoidCallback? onProfile;
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  _Player? player;
+  bool failed = false;
+  Map<String, List<int>> sections = {};
+  @override
+  void initState() {
+    super.initState();
+    if (widget.api == null) {
+      player = _Player.preview();
+    } else {
+      load();
+    }
+  }
+
+  Future<void> load() async {
+    try {
+      final tracks = await widget.api!.published();
+      if (mounted) {
+        setState(() {
+          player = _Player.live(widget.api!, tracks, widget.audio);
+        });
+        if (tracks.isNotEmpty) {
+          try {
+            final data = await widget.api!.homeSongs();
+            if (mounted) setState(() => sections = data);
+          } catch (_) {
+            /* The track list remains playable while Home is unavailable. */
+          }
+        }
+      }
+    } catch (_) {
+      if (mounted) setState(() => failed = true);
+    }
+  }
+
+  @override
+  void dispose() {
+    player?.dispose();
+    super.dispose();
+  }
+
+  String? get displayName => widget.displayName;
+  VoidCallback? get onProfile => widget.onProfile;
 
   @override
   Widget build(BuildContext context) => Theme(
@@ -57,7 +117,9 @@ class HomePage extends StatelessWidget {
     ),
     child: Scaffold(
       backgroundColor: const Color(0xfff6fbfe),
-      bottomNavigationBar: const _PlayerBar(),
+      bottomNavigationBar: player != null && player!.queue.isNotEmpty
+          ? _PlayerBar(player!)
+          : null,
       body: SafeArea(
         bottom: false,
         child: Center(
@@ -110,54 +172,85 @@ class HomePage extends StatelessWidget {
                     ],
                   ),
                 ),
-                const _Section('Recently Played', _Shelf(_recent)),
-                const _Section('New Releases', _Release()),
-                const _Section(
-                  'Your Favorite Artists',
-                  _Shelf(_artists, artists: true),
-                ),
-                const _Section('Your Top Mixes', _Shelf(_mixes, mixes: true)),
-                const _Section('Recommended for You', _Tracks(_songs)),
-                const _Section(
-                  'Trending in Cambodia',
-                  _Tracks(_trending, ranked: true),
-                ),
-                const _Section(
-                  'Made for You',
-                  _Shelf([
-                    ('clouds', 'Fresh Finds', ''),
-                    ('road', 'On Repeat', ''),
-                    ('live', 'Weekend Hits', ''),
-                    ('stage', 'After Hours', ''),
-                  ]),
-                ),
-                const _Section(
-                  'Because You Like VannDa',
-                  _Shelf([
-                    ('city', 'Khmer Hip-Hop', ''),
-                    ('artist5', 'VannDa Radio', ''),
-                    ('neon', 'Phnom Penh', ''),
-                    ('vinyl', 'Rap Classics', ''),
-                  ]),
-                ),
-                const _Section('Mood & Activity', _Moods()),
-                const _Section(
-                  'Albums You Might Like',
-                  _Shelf([
-                    ('mountain', 'Horizons', ''),
-                    ('flowers', 'Wildflower', ''),
-                    ('forest', 'In the Woods', ''),
-                    ('ocean', 'Blue Hour', ''),
-                  ]),
-                ),
-                const _Section(
-                  'Discover Something New',
-                  _Tracks([
-                    ('chill', 'Soft Spot', 'Keshi'),
-                    ('drive', 'Drive', 'Oh Wonder'),
-                    ('ocean', 'Ocean Eyes', 'Billie Eilish'),
-                  ]),
-                ),
+                if (widget.api != null)
+                  if (failed || player?.queue.isEmpty == true)
+                    Padding(
+                      padding: const EdgeInsets.all(32),
+                      child: Column(
+                        children: [
+                          Text(
+                            failed
+                                ? 'Couldn’t load music.'
+                                : 'No published songs yet.',
+                          ),
+                          TextButton(
+                            onPressed: () {
+                              setState(() {
+                                failed = false;
+                                player?.dispose();
+                                player = null;
+                              });
+                              load();
+                            },
+                            child: const Text('Retry'),
+                          ),
+                        ],
+                      ),
+                    )
+                  else if (player == null)
+                    const LinearProgressIndicator()
+                  else
+                    _Library(player!, sections)
+                else ...[
+                  const _Section('Recently Played', _Shelf(_recent)),
+                  const _Section('New Releases', _Release()),
+                  const _Section(
+                    'Your Favorite Artists',
+                    _Shelf(_artists, artists: true),
+                  ),
+                  const _Section('Your Top Mixes', _Shelf(_mixes, mixes: true)),
+                  const _Section('Recommended for You', _Tracks(_songs)),
+                  const _Section(
+                    'Trending in Cambodia',
+                    _Tracks(_trending, ranked: true),
+                  ),
+                  const _Section(
+                    'Made for You',
+                    _Shelf([
+                      ('clouds', 'Fresh Finds', ''),
+                      ('road', 'On Repeat', ''),
+                      ('live', 'Weekend Hits', ''),
+                      ('stage', 'After Hours', ''),
+                    ]),
+                  ),
+                  const _Section(
+                    'Because You Like VannDa',
+                    _Shelf([
+                      ('city', 'Khmer Hip-Hop', ''),
+                      ('artist5', 'VannDa Radio', ''),
+                      ('neon', 'Phnom Penh', ''),
+                      ('vinyl', 'Rap Classics', ''),
+                    ]),
+                  ),
+                  const _Section('Mood & Activity', _Moods()),
+                  const _Section(
+                    'Albums You Might Like',
+                    _Shelf([
+                      ('mountain', 'Horizons', ''),
+                      ('flowers', 'Wildflower', ''),
+                      ('forest', 'In the Woods', ''),
+                      ('ocean', 'Blue Hour', ''),
+                    ]),
+                  ),
+                  const _Section(
+                    'Discover Something New',
+                    _Tracks([
+                      ('chill', 'Soft Spot', 'Keshi'),
+                      ('drive', 'Drive', 'Oh Wonder'),
+                      ('ocean', 'Ocean Eyes', 'Billie Eilish'),
+                    ]),
+                  ),
+                ],
               ],
             ),
           ),
@@ -175,13 +268,7 @@ class _Art extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ClipRRect(
     borderRadius: BorderRadius.circular(round ? size / 2 : 8),
-    child: Image.asset(
-      'assets/images/home/$id.jpg',
-      width: size,
-      height: size,
-      fit: BoxFit.cover,
-      excludeFromSemantics: true,
-    ),
+    child: SizedBox.square(dimension: size, child: _cover(id)),
   );
 }
 
@@ -457,27 +544,9 @@ class _Moods extends StatelessWidget {
   );
 }
 
-class _PlayerBar extends StatefulWidget {
-  const _PlayerBar();
-  @override
-  State<_PlayerBar> createState() => _PlayerBarState();
-}
-
-class _PlayerBarState extends State<_PlayerBar> {
-  final player = _PreviewPlayer();
-  @override
-  void dispose() {
-    player.dispose();
-    super.dispose();
-  }
-
-  void openPlayer() => Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      fullscreenDialog: true,
-      builder: (_) => _NowPlaying(player),
-    ),
-  );
-
+class _PlayerBar extends StatelessWidget {
+  const _PlayerBar(this.player);
+  final _Player player;
   @override
   Widget build(BuildContext context) => Container(
     decoration: const BoxDecoration(
@@ -506,13 +575,18 @@ class _PlayerBarState extends State<_PlayerBar> {
                       children: [
                         Expanded(
                           child: InkWell(
-                            onTap: openPlayer,
+                            onTap: () => _open(context, player),
                             child: Row(
                               spacing: 10,
                               children: [
                                 _Art(art, 44, round: true),
                                 Expanded(
-                                  child: _Labels(title, artist, light: true),
+                                  child: _Labels(
+                                    title,
+                                    player.error ??
+                                        (player.busy ? "Loading…" : artist),
+                                    light: true,
+                                  ),
                                 ),
                               ],
                             ),

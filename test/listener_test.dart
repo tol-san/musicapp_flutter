@@ -1,0 +1,119 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:just_audio/just_audio.dart';
+import 'package:musicapp_flutter/features/music/home_page.dart';
+import 'package:musicapp_flutter/features/music/music_api.dart';
+
+class Catalog extends Fake implements MusicApi {
+  final requested = <int>[];
+  @override
+  Future<List<Track>> published() async => List.generate(
+    49,
+    (i) => Track({
+      'id': i + 1,
+      'title': 'Artist - Song $i',
+      'status': 'ready',
+      'visibility': 'public',
+      'duration_sec': 180,
+    }),
+  );
+  @override
+  Future<String> stream(int id) async {
+    requested.add(id);
+    return 'https://media.example/$id/master.m3u8';
+  }
+}
+
+class Engine extends Fake implements AudioPlayer {
+  final state = StreamController<PlayerState>.broadcast();
+  final ticks = StreamController<Duration>.broadcast();
+  @override
+  Stream<Duration> get positionStream => ticks.stream;
+  @override
+  Stream<PlayerState> get playerStateStream => state.stream;
+  @override
+  Stream<PlayerException> get errorStream => const Stream.empty();
+  String? source;
+  @override
+  Future<Duration?> setUrl(
+    String url, {
+    Map<String, String>? headers,
+    Duration? initialPosition,
+    bool preload = true,
+    dynamic tag,
+  }) async {
+    expect(headers, isNull);
+    source = url;
+    return const Duration(minutes: 3);
+  }
+
+  @override
+  Future<void> play() async {
+    state.add(PlayerState(true, ProcessingState.ready));
+  }
+
+  @override
+  Future<void> pause() async {
+    state.add(PlayerState(false, ProcessingState.ready));
+  }
+
+  @override
+  Future<void> seek(Duration? position, {int? index}) async {
+    ticks.add(position!);
+  }
+
+  @override
+  Future<void> dispose() async {
+    await state.close();
+    await ticks.close();
+  }
+}
+
+void main() {
+  testWidgets(
+    'Live catalog uses signed HLS and shares queue, position and playback',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(375, 812));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final api = Catalog();
+      final engine = Engine();
+      await t.pumpWidget(
+        MaterialApp(
+          home: HomePage(api: api, audio: engine),
+        ),
+      );
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 600));
+      await t.pump();
+      Future<void> tap(Finder f) async {
+        await t.tap(f);
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 600));
+        await t.pump();
+      }
+
+      expect(api.requested, isEmpty);
+      await tap(find.text('Song 0').first);
+      expect(engine.source, 'https://media.example/1/master.m3u8');
+      await tap(find.byTooltip('Pause'));
+      await tap(find.byType(Slider));
+      expect(find.text('1:30'), findsOneWidget);
+      await tap(find.byTooltip('Play'));
+      engine.state.add(PlayerState(true, ProcessingState.completed));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 600));
+      await t.pump();
+      expect(api.requested, [1, 2]);
+      await tap(find.byTooltip('Queue'));
+      expect(t.getTopLeft(find.text('Queue · 49')).dy, lessThan(60));
+      expect(find.byType(BottomSheet), findsNothing);
+      await tap(find.text('Song 3'));
+      expect(api.requested, [1, 2, 4]);
+      await tap(find.byTooltip('Back'));
+      expect(find.byTooltip('Pause'), findsOneWidget);
+      expect(find.text('Song 3').last.hitTestable(), findsOneWidget);
+    },
+  );
+}

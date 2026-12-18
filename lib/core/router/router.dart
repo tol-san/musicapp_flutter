@@ -9,6 +9,7 @@ import '../../features/auth/ui/signup_page.dart';
 import '../../features/onboarding/ui/get_started_page.dart';
 import '../../features/music/studio_page.dart';
 import '../../features/music/home_page.dart';
+import '../../features/music/music_api.dart';
 
 final routerProvider = Provider<GoRouter>((ref) {
   final refresh = ValueNotifier(0);
@@ -48,9 +49,12 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/',
-        builder: (context, _) => HomePage(
-          displayName: ref.read(authControllerProvider).value?.displayName,
-          onProfile: () => context.push('/studio'),
+        builder: (context, _) => Consumer(
+          builder: (context, watch, _) => HomePage(
+            api: watch.watch(musicProvider),
+            displayName: ref.read(authControllerProvider).value?.displayName,
+            onProfile: () => context.push('/studio'),
+          ),
         ),
       ),
       GoRoute(path: '/studio', builder: (_, _) => const StudioPage()),

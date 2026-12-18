@@ -14,10 +14,28 @@ void main() {
       await t.pumpWidget(const MaterialApp(home: HomePage()));
       Future<void> tap(Finder target) async {
         await t.tap(target);
-        await t.pumpAndSettle();
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 600));
+        await t.pump();
       }
 
       await tap(find.text('Monster').last);
+      double angle() => t
+          .widget<RotationTransition>(
+            find.byKey(const ValueKey('cover-rotation')),
+          )
+          .turns
+          .value;
+      final start = angle();
+      await t.pump(const Duration(milliseconds: 39600));
+      expect(angle(), closeTo((start + 0.1) % 1, 0.001));
+      await tap(find.byTooltip('Pause'));
+      final paused = angle();
+      await t.pump(const Duration(seconds: 2));
+      expect(angle(), paused);
+      await tap(find.byTooltip('Play'));
+      await t.pump(const Duration(seconds: 3));
+      expect(angle(), closeTo((paused + 0.1) % 1, 0.001));
       expect(find.text('2:24'), findsOneWidget);
       expect(find.text('3:24'), findsOneWidget);
       await tap(find.byTooltip('Like'));

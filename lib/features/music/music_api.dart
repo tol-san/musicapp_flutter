@@ -31,12 +31,18 @@ class Track {
   final int id;
   final String title, status, visibility;
   final int? seconds;
+  final String artist;
+  final String? cover;
+  final bool liked;
   Track(Json data)
     : id = data['id'],
       title = data['title'],
       status = data['status'],
       visibility = data['visibility'],
-      seconds = data['duration_sec'];
+      seconds = data['duration_sec'],
+      artist = data['artists'] ?? '',
+      cover = data['cover_url'],
+      liked = data['is_liked'] ?? false;
   bool get pending => status != 'ready' && status != 'failed';
 }
 
@@ -92,6 +98,42 @@ class MusicApi {
     '/tracks',
     data: {'upload_id': id, 'title': title, 'rights_confirmed': true},
   );
+
+  Future<Map<String, List<int>>> homeSongs() async {
+    final result = await api.get<Json>('/home', queryParameters: {'limit': 5});
+    return {
+      for (final section in (result.data!['sections'] as List).cast<Json>())
+        if (section['type'] == 'tracks')
+          section['key'] as String: (section['items'] as List)
+              .cast<Json>()
+              .map((e) => e['id'] as int)
+              .toList(),
+    };
+  }
+
+  Future<List<Track>> published() async {
+    final rows = await api.get<List>(
+      '/tracks',
+      queryParameters: {'limit': 100},
+    );
+    return rows.data!.cast<Json>().map(Track.new).toList();
+  }
+
+  Future<void> like(int id, bool liked) async {
+    final path = '/tracks/$id/like';
+    if (liked) {
+      await api.post(path);
+    } else {
+      await api.delete(path);
+    }
+  }
+
+  Future<void> reportPlay(int id, int seconds) async {
+    await api.post(
+      '/plays',
+      data: {'track_id': id, 'seconds_listened': seconds},
+    );
+  }
 
   Future<String> stream(int id) async =>
       (await api.get<Json>('/tracks/$id/stream')).data!['url'] as String;
