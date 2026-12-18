@@ -74,8 +74,7 @@ class _NowPlaying extends StatelessWidget {
                                       ),
                                     ),
                                     Text(
-                                      player.error ??
-                                          (player.busy ? 'Loading…' : artist),
+                                      player.error ?? artist,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
@@ -162,11 +161,14 @@ class _NowPlaying extends StatelessWidget {
                                           padding: EdgeInsets.zero,
                                         ),
                                         iconSize: compact ? 38 : 46,
-                                        icon: Icon(
-                                          player.playing
-                                              ? Icons.pause
-                                              : Icons.play_arrow_rounded,
-                                        ),
+                                        icon:
+                                            player.showLoading && !player.loaded
+                                            ? const _LoadingRing()
+                                            : Icon(
+                                                player.playing
+                                                    ? Icons.pause
+                                                    : Icons.play_arrow_rounded,
+                                              ),
                                       ),
                                       _Control(
                                         'Next',
@@ -391,6 +393,20 @@ class _TimelineState extends State<_Timeline> {
       },
     );
   }
+}
+
+class _LoadingRing extends StatelessWidget {
+  const _LoadingRing();
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.square(
+    dimension: 24,
+    child: CircularProgressIndicator(
+      semanticsLabel: 'Loading audio',
+      color: _white,
+      strokeWidth: 2,
+    ),
+  );
 }
 
 class _Control extends StatelessWidget {

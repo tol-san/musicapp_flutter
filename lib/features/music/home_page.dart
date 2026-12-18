@@ -585,8 +585,7 @@ class _PlayerBar extends StatelessWidget {
                                 Expanded(
                                   child: _Labels(
                                     title,
-                                    player.error ??
-                                        (player.busy ? "Loading…" : artist),
+                                    player.error ?? artist,
                                     light: true,
                                   ),
                                 ),
@@ -600,14 +599,20 @@ class _PlayerBar extends StatelessWidget {
                           player.previous,
                           size: 27,
                         ),
-                        _Control(
-                          player.playing ? 'Pause' : 'Play',
-                          player.playing
-                              ? Icons.pause_circle_filled_rounded
-                              : Icons.play_circle_fill_rounded,
-                          player.togglePlaying,
-                          size: 40,
-                        ),
+                        if (player.showLoading && !player.loaded)
+                          const SizedBox.square(
+                            dimension: 56,
+                            child: Center(child: _LoadingRing()),
+                          )
+                        else
+                          _Control(
+                            player.playing ? 'Pause' : 'Play',
+                            player.playing
+                                ? Icons.pause_circle_filled_rounded
+                                : Icons.play_circle_fill_rounded,
+                            player.togglePlaying,
+                            size: 40,
+                          ),
                         _Control(
                           'Next',
                           Icons.skip_next_rounded,
@@ -620,7 +625,9 @@ class _PlayerBar extends StatelessWidget {
                   ValueListenableBuilder<double>(
                     valueListenable: player.progress,
                     builder: (_, position, _) => LinearProgressIndicator(
-                      value: position / player.duration,
+                      value: player.showLoading
+                          ? null
+                          : position / player.duration,
                       minHeight: 2,
                       color: _white,
                       backgroundColor: Colors.white24,

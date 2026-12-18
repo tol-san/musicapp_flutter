@@ -47,31 +47,80 @@ _Entry _entry(Track song) {
   return (art, song.title, song.artist);
 }
 
+// Keep the native decoder and HLS playlist ready, not just the segment files.
+class _Standby {
+  _Standby(this.engine);
+  final AudioPlayer engine;
+  late final Future<void> preparation;
+  Prefetch? prefetch;
+  DateTime? expires;
+  bool preparing = true;
+  bool retired = false;
+
+  bool usable(int length) =>
+      !retired &&
+      !preparing &&
+      engine.processingState == ProcessingState.ready &&
+      expires?.isAfter(DateTime.now().add(Duration(seconds: length + 30))) ==
+          true;
+
+  void retire() {
+    if (retired) return;
+    retired = true;
+    unawaited(engine.dispose());
+  }
+}
+
 class _Player extends ChangeNotifier {
   _Player.preview()
-    : api = null,
+    : _externalPlayer = false,
+      api = null,
       tracks = [],
       queue = _songs,
       seconds = 144,
       playing = true;
   _Player.live(this.api, this.tracks, this.audio)
-    : queue = tracks.map(_entry).toList(),
+    : _externalPlayer = audio != null,
+      queue = tracks.map(_entry).toList(),
       seconds = 0,
       playing = false {
     for (final (i, t) in tracks.indexed) {
       if (t.liked) favorites.add(i);
     }
   }
+  final bool _externalPlayer;
   final MusicApi? api;
   final List<Track> tracks;
   final List<_Entry> queue;
   AudioPlayer? audio;
+  // just_audio creates a timer for each custom position stream. Reuse it
+  // whenever the same player moves back from standby.
+  final _positions = Expando<Stream<Duration>>();
+  final _standby = <int, _Standby>{};
+  final _failedPreparation = <int>{};
+  Timer? _loadingTimer;
+  bool showLoading = false;
+  bool _busy = false;
+  bool get busy => _busy;
+  set busy(bool value) {
+    if (_busy == value) return;
+    _busy = value;
+    _loadingTimer?.cancel();
+    showLoading = false;
+    if (value) {
+      _loadingTimer = Timer(const Duration(milliseconds: 500), () {
+        if (disposed || !busy) return;
+        showLoading = true;
+        notifyListeners();
+      });
+    }
+  }
+
   final subscriptions = <StreamSubscription<dynamic>>[];
   final favorites = <int>{};
   final listened = Stopwatch();
   int index = 0, seconds, generation = 0;
   bool playing,
-      busy = false,
       shuffle = false,
       repeat = false,
       loaded = false,
@@ -83,6 +132,8 @@ class _Player extends ChangeNotifier {
   Duration? _queuedSeek;
   bool _seeking = false;
   Prefetch? _prefetch;
+  DateTime? _sourceExpiry;
+  Timer? _stallTimer;
   int? _shuffleIndex;
 
   int get _upNext {
@@ -90,6 +141,66 @@ class _Player extends ChangeNotifier {
     // Keep the choice stable from prefetch through the actual transition.
     return _shuffleIndex ??=
         (index + 1 + math.Random().nextInt(queue.length - 1)) % queue.length;
+  }
+
+  void _pruneStandby(Set<int> keep) {
+    _standby.removeWhere((i, slot) {
+      if (keep.contains(i)) return false;
+      slot.retire();
+      return true;
+    });
+  }
+
+  void _prepareNeighbours() {
+    final wanted = {_upNext, (index - 1) % queue.length}..remove(index);
+    _pruneStandby(wanted);
+    if (_standby.values.any((slot) => slot.preparing)) return;
+    for (final i in wanted) {
+      if (_failedPreparation.contains(i)) continue;
+      final existing = _standby[i];
+      if (existing != null && existing.usable(tracks[i].seconds ?? 900))
+        continue;
+      existing?.retire();
+      final slot = _Standby(createMusicPlayer());
+      _standby[i] = slot;
+      slot.preparation = _prepare(i, slot);
+      break; // Avoid starting both neighbouring streams at the same time.
+    }
+  }
+
+  Future<void> _prepare(int i, _Standby slot) async {
+    bool current() => !disposed && !slot.retired && _standby[i] == slot;
+    try {
+      final id = tracks[i].id;
+      final details = await api!.streamDetails(id);
+      if (!current()) return;
+      slot.expires = details.expires;
+      slot.prefetch = await api!.loadStream(
+        id,
+        slot.engine.setUrl,
+        current,
+        preparedUrl: details.url,
+      );
+      if (!current()) return;
+      slot.preparing = false;
+      if (slot.usable(tracks[i].seconds ?? 900)) return;
+    } catch (_) {
+      // A failed speculative load must never interrupt the active player.
+      if (!current()) return;
+    }
+    _failedPreparation.add(i);
+    _standby.remove(i);
+    slot.retire();
+  }
+
+  Future<void> _rewind(int i, _Standby slot) async {
+    try {
+      await slot.engine.seek(Duration.zero).timeout(const Duration(seconds: 8));
+      slot.preparing = false;
+    } catch (_) {
+      if (_standby[i] == slot) _standby.remove(i);
+      slot.retire();
+    }
   }
 
   void _updatePrefetch() {
@@ -105,11 +216,32 @@ class _Player extends ChangeNotifier {
       update(null, null);
       return;
     }
+    if (!_externalPlayer) _prepareNeighbours();
     final nearEnd = duration - seconds <= 45 && tracks[index].seconds != null;
-    update(seconds, nearEnd ? tracks[repeat ? index : _upNext].id : null);
+    final nextIndex = repeat ? index : _upNext;
+    // A prepared native player already buffers its own intro.
+    update(
+      seconds,
+      nearEnd && !_standby.containsKey(nextIndex) ? tracks[nextIndex].id : null,
+    );
+  }
+
+  void _watchIOSBuffer() {
+    if (!usesIOSPlayer) return;
+    if (!playing || !busy || _seeking || _prefetch == null) {
+      _stallTimer?.cancel();
+      _stallTimer = null;
+      return;
+    }
+    final ticket = generation;
+    _stallTimer ??= Timer(const Duration(seconds: 15), () {
+      if (loaded && playing && busy && !_seeking) fail(ticket);
+    });
   }
 
   void _stopPrefetch() {
+    _stallTimer?.cancel();
+    _stallTimer = null;
     _prefetch?.call(null, null);
     _prefetch = null;
   }
@@ -153,6 +285,10 @@ class _Player extends ChangeNotifier {
 
   void fail(int ticket) {
     if (disposed || generation != ticket) return;
+    if (usesIOSPlayer && loaded && _prefetch != null) {
+      unawaited(_recoverIOS());
+      return;
+    }
     listened.stop();
     _stopPrefetch();
     playing = busy = loaded = false;
@@ -160,15 +296,46 @@ class _Player extends ChangeNotifier {
     notifyListeners();
   }
 
+  // A cached HLS item may fail after opening, including after a long pause
+  // that outlives its signed URL. Recover once without restarting the song.
+  Future<void> _recoverIOS() async {
+    final ticket = ++generation;
+    final resume = playing;
+    final target = Duration(milliseconds: (progress.value * 1000).round());
+    final engine = audio!;
+    _stopPrefetch(); // Direct playback cannot re-enter this recovery path.
+    listened.stop();
+    _seeking = false;
+    _queuedSeek = null;
+    loaded = playing = false;
+    busy = true;
+    notifyListeners();
+    try {
+      await engine.pause();
+      if (disposed || ticket != generation) return;
+      final url = await api!.freshDirectStream(tracks[index].id);
+      if (disposed || ticket != generation) return;
+      await engine
+          .setUrl(url, initialPosition: target)
+          .timeout(const Duration(seconds: 25));
+      if (disposed || ticket != generation) return;
+      loaded = true;
+      busy = false;
+      notifyListeners();
+      if (resume) await engine.play();
+    } catch (_) {
+      fail(ticket);
+    }
+  }
+
   void connect() {
-    final supplied = audio;
     final engine = audio ??= createMusicPlayer();
-    final positions =
-        supplied?.positionStream ??
-        engine.createPositionStream(
-          minPeriod: const Duration(milliseconds: 50),
-          maxPeriod: const Duration(milliseconds: 50),
-        );
+    final positions = _externalPlayer
+        ? engine.positionStream
+        : _positions[engine] ??= engine.createPositionStream(
+            minPeriod: const Duration(milliseconds: 50),
+            maxPeriod: const Duration(milliseconds: 50),
+          );
     subscriptions.add(
       engine.playerStateStream.listen((state) {
         if (disposed || !loaded) return;
@@ -183,6 +350,7 @@ class _Player extends ChangeNotifier {
         }
         playing = state.playing;
         busy = state.processingState == ProcessingState.buffering;
+        _watchIOSBuffer();
         if (playing && state.processingState == ProcessingState.ready) {
           listened.start();
         } else {
@@ -253,24 +421,36 @@ class _Player extends ChangeNotifier {
     if (_seeking) return;
     final ticket = generation;
     _seeking = true;
+    _stallTimer?.cancel();
+    _stallTimer = null;
     _updatePrefetch();
     try {
       while (_queuedSeek != null && ticket == generation && !disposed) {
         final target = _queuedSeek!;
         _queuedSeek = null;
-        await audio!.seek(target);
+        final seek = audio!.seek(target);
+        if (usesIOSPlayer && _prefetch != null) {
+          await seek.timeout(const Duration(seconds: 12));
+        } else {
+          await seek;
+        }
       }
     } catch (_) {
       fail(ticket);
     } finally {
       if (ticket == generation && !disposed) {
         _seeking = false;
+        _watchIOSBuffer();
         _updatePrefetch();
       }
     }
   }
 
   Future<void> select(int value) async {
+    final previousIndex = index;
+    final previousPrefetch = loaded ? _prefetch : null;
+    final previousExpiry = _sourceExpiry;
+    _sourceExpiry = null;
     _stopPrefetch();
     _shuffleIndex = null;
     final ticket = ++generation;
@@ -288,20 +468,73 @@ class _Player extends ChangeNotifier {
       ..stop()
       ..reset();
     loaded = playing = reported = false;
+    _failedPreparation.clear();
+    busy = false;
     busy = true;
     error = null;
     notifyListeners();
     try {
       if (subscriptions.isEmpty) connect();
-      await audio!.pause();
+      final slot = _standby[index];
+      final id = tracks[index].id;
+      final pause = audio!.pause();
+      final authorization = slot == null ? null : api!.streamDetails(id);
+      if (authorization != null && slot != null) {
+        // Check access while the old player pauses and any in-flight
+        // preparation finishes. Never start a second load for a ready source.
+        await Future.wait<void>([
+          pause,
+          authorization.then<void>((_) {}),
+          if (slot.preparing)
+            slot.preparation.timeout(
+              const Duration(milliseconds: 800),
+              onTimeout: () {},
+            ),
+        ]);
+      } else {
+        await pause;
+      }
       if (disposed || ticket != generation) return;
-      final prefetch = await api!.loadStream(
-        tracks[index].id,
-        audio!.setUrl,
-        () => !disposed && ticket == generation,
-      );
-      if (disposed || ticket != generation) return;
-      _prefetch = prefetch;
+      if (slot != null && slot.usable(duration)) {
+        _standby.remove(index);
+        for (final sub in subscriptions) {
+          unawaited(sub.cancel());
+        }
+        subscriptions.clear();
+        final old = audio!;
+        audio = slot.engine;
+        _prefetch = slot.prefetch;
+        _sourceExpiry = slot.expires;
+        connect();
+        final neighbours = {_upNext, (index - 1) % queue.length};
+        _pruneStandby(neighbours);
+        if (previousPrefetch != null &&
+            previousExpiry != null &&
+            neighbours.contains(previousIndex)) {
+          final back = _Standby(old)
+            ..prefetch = previousPrefetch
+            ..expires = previousExpiry;
+          _standby[previousIndex] = back;
+          back.preparation = _rewind(previousIndex, back);
+        } else {
+          unawaited(old.dispose());
+        }
+      } else {
+        _pruneStandby({});
+        final details = _externalPlayer
+            ? null
+            : await (authorization ?? api!.streamDetails(id));
+        if (disposed || ticket != generation) return;
+        _sourceExpiry = details?.expires;
+        final prefetch = await api!.loadStream(
+          id,
+          audio!.setUrl,
+          () => !disposed && ticket == generation,
+          preparedUrl: details?.url,
+        );
+        if (disposed || ticket != generation) return;
+        _prefetch = prefetch;
+      }
       loaded = true;
       busy = false;
       notifyListeners();
@@ -326,6 +559,8 @@ class _Player extends ChangeNotifier {
   void dispose() {
     _stopPrefetch();
     disposed = true;
+    _loadingTimer?.cancel();
+    _pruneStandby({});
     generation++;
     for (final sub in subscriptions) {
       sub.cancel();
@@ -583,7 +818,7 @@ class _SongControl extends StatelessWidget {
   Widget build(BuildContext context) {
     final current = player.index == index;
     final playing = current && player.playing;
-    if (current && player.busy && !player.loaded) {
+    if (current && player.showLoading && !player.loaded) {
       return const SizedBox.square(
         dimension: 48,
         child: Center(

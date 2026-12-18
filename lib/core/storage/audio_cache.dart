@@ -158,22 +158,28 @@ class AudioCache {
       response.headers.set('Accept-Ranges', 'bytes');
       final range = request.headers.value('Range');
       var start = 0, end = bytes.length - 1;
-      if (range != null) {
-        final match = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(range);
-        if (match != null) {
+      // Handle open-ended and suffix probes as well as explicit byte ranges.
+      final match = range == null || request.method == 'HEAD'
+          ? null
+          : RegExp(r'^bytes=(\d*)-(\d*)$').firstMatch(range.trim());
+      if (match != null && (match[1]!.isNotEmpty || match[2]!.isNotEmpty)) {
+        if (match[1]!.isEmpty) {
+          final suffix = int.tryParse(match[2]!) ?? bytes.length;
+          start = max(0, bytes.length - suffix);
+        } else {
           start = int.tryParse(match[1]!) ?? bytes.length;
           end = min(end, int.tryParse(match[2]!) ?? end);
-          if (start > end) {
-            response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-            response.headers.set('Content-Range', 'bytes */${bytes.length}');
-            return;
-          }
-          response.statusCode = HttpStatus.partialContent;
-          response.headers.set(
-            'Content-Range',
-            'bytes $start-$end/${bytes.length}',
-          );
         }
+        if (start > end) {
+          response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+          response.headers.set('Content-Range', 'bytes */${bytes.length}');
+          return;
+        }
+        response.statusCode = HttpStatus.partialContent;
+        response.headers.set(
+          'Content-Range',
+          'bytes $start-$end/${bytes.length}',
+        );
       }
       response.contentLength = end - start + 1;
       if (request.method == 'GET') {
@@ -210,10 +216,15 @@ class _StreamRoute {
   final ready = <String>{};
   final _versions = <String, String>{};
   final _pending = <String, Future<Uint8List>>{};
+  // AVPlayer can probe a playlist before requesting its body. These VOD
+  // manifests are immutable for the lifetime of this authorized route.
+  final _manifests = <String, Uint8List>{};
 
   bool get expired => !expires.isAfter(DateTime.now());
 
   Future<Uint8List> load(Dio storage, String path, {CancelToken? token}) async {
+    final manifest = _manifests[path];
+    if (manifest != null) return manifest;
     // Native playback can join a speculative request. If a seek cancelled it,
     // retry for the player instead of returning a playback error.
     try {
@@ -254,6 +265,9 @@ class _StreamRoute {
       throw const FormatException('Incomplete HLS resource');
     }
     final bytes = data is Uint8List ? data : Uint8List.fromList(data);
+    if (path.endsWith('.m3u8') && Platform.isIOS) {
+      _manifests[path] = bytes;
+    }
     if (path.endsWith('/index.m3u8')) {
       final hash = sha256.convert(bytes).toString();
       if (_versions[variant] != hash) {

@@ -1,5 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio/just_audio.dart';
 
@@ -9,8 +11,16 @@ import '../../core/storage/audio_cache_stub.dart'
 import '../../core/storage/session_cache.dart';
 import '../auth/state/auth_controller.dart';
 
+bool get usesIOSPlayer =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
 AudioPlayer createMusicPlayer() => AudioPlayer(
   audioLoadConfiguration: const AudioLoadConfiguration(
+    darwinLoadControl: DarwinLoadControl(
+      preferredForwardBufferDuration: Duration(seconds: 60),
+      automaticallyWaitsToMinimizeStalling: true,
+      canUseNetworkResourcesForLiveStreamingWhilePaused: false,
+    ),
     androidLoadControl: AndroidLoadControl(
       minBufferDuration: Duration(seconds: 30),
       maxBufferDuration: Duration(seconds: 60),
@@ -204,13 +214,23 @@ class MusicApi {
 
   String? directUrl(String url) => _audio?.directUrl(url);
 
-  Future<String> stream(int id) async {
+  Future<Json> _authorize(int id) async =>
+      (await api.get<Json>('/tracks/$id/stream')).data!;
+
+  Future<String> freshDirectStream(int id) async =>
+      (await _authorize(id))['url'] as String;
+
+  Future<String> stream(int id) async => (await streamDetails(id)).url;
+
+  Future<({String url, DateTime? expires})> streamDetails(int id) async {
     // Always ask for playback permission, even if every segment is on disk.
-    final data = (await api.get<Json>('/tracks/$id/stream')).data!;
+    final data = await _authorize(id);
     final url = data['url'] as String;
     final expires = DateTime.tryParse(data['expires_at'] as String? ?? '');
-    if (_audio == null || expires == null) return url;
-    return _audio.stream(id, url, expires);
+    final source = _audio == null || expires == null
+        ? url
+        : await _audio.stream(id, url, expires);
+    return (url: source, expires: expires);
   }
 }
 
@@ -223,12 +243,18 @@ extension PlaybackSource on MusicApi {
   Future<Prefetch?> loadStream(
     int id,
     Future<Duration?> Function(String) setUrl,
-    bool Function() isCurrent,
-  ) async {
-    final url = await stream(id);
+    bool Function() isCurrent, {
+    String? preparedUrl,
+  }) async {
+    final url = preparedUrl ?? await stream(id);
     if (!isCurrent()) return null;
     try {
-      await setUrl(url);
+      final loading = setUrl(url);
+      if (usesIOSPlayer && url.startsWith('http://127.0.0.1:')) {
+        await loading.timeout(const Duration(seconds: 15));
+      } else {
+        await loading;
+      }
     } catch (_) {
       if (!isCurrent()) return null;
       final direct = directUrl(url);
