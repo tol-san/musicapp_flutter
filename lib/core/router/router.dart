@@ -7,7 +7,7 @@ import '../../features/auth/ui/login_page.dart';
 
 final routerProvider = Provider<GoRouter>((ref) {
   final refresh = ValueNotifier(0);
-  ref.listen(authControllerProvider, (_, __) => refresh.value++);
+  ref.listen(authControllerProvider, (_, _) => refresh.value++);
 
   return GoRouter(
     refreshListenable: refresh,
@@ -16,7 +16,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       final auth = ref.read(authControllerProvider);
       if (auth.isLoading) return '/splash';
 
-      final loggedIn = auth.valueOrNull != null;
+      final loggedIn = auth.value != null;
       final loc = state.matchedLocation;
       final inAuth = loc == '/login' || loc == '/code';
 
@@ -26,11 +26,11 @@ final routerProvider = Provider<GoRouter>((ref) {
     },
     routes: [
       GoRoute(path: '/splash',
-          builder: (_, __) => const Scaffold(body: Center(child: CircularProgressIndicator()))),
-      GoRoute(path: '/login', builder: (_, __) => const LoginPage()),
+          builder: (_, _) => const Scaffold(body: Center(child: CircularProgressIndicator()))),
+      GoRoute(path: '/login', builder: (_, _) => const LoginPage()),
       GoRoute(path: '/code',
           builder: (_, s) => CodePage(email: s.extra as String)),
-      GoRoute(path: '/', builder: (_, __) => const HomePlaceholder()),
+      GoRoute(path: '/', builder: (_, _) => const HomePlaceholder()),
     ],
   );
 });
@@ -39,7 +39,7 @@ class HomePlaceholder extends ConsumerWidget {
   const HomePlaceholder({super.key});
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final user = ref.watch(authControllerProvider).valueOrNull;
+    final user = ref.watch(authControllerProvider).value;
     return Scaffold(
       appBar: AppBar(title: const Text('Home'), actions: [
         IconButton(
