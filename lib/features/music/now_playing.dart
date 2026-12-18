@@ -210,60 +210,7 @@ class _NowPlaying extends StatelessWidget {
                                           }
                                         },
                                       ),
-                                      TextButton(
-                                        onPressed: () =>
-                                            showModalBottomSheet<void>(
-                                              context: context,
-                                              showDragHandle: true,
-                                              builder: (_) => SafeArea(
-                                                child: Padding(
-                                                  padding: const EdgeInsets.all(
-                                                    32,
-                                                  ),
-                                                  child: Column(
-                                                    mainAxisSize:
-                                                        MainAxisSize.min,
-                                                    children: [
-                                                      Text(
-                                                        title,
-                                                        style: const TextStyle(
-                                                          fontWeight: _bold,
-                                                          fontSize: 20,
-                                                        ),
-                                                      ),
-                                                      const SizedBox(
-                                                        height: 12,
-                                                      ),
-                                                      const Text(
-                                                        'Lyrics are unavailable.',
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                        style: TextButton.styleFrom(
-                                          foregroundColor: _white,
-                                          padding: EdgeInsets.zero,
-                                        ),
-                                        child: const Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Icon(
-                                              Icons.keyboard_arrow_up_rounded,
-                                              size: 22,
-                                            ),
-                                            Text(
-                                              'Lyrics',
-                                              style: TextStyle(
-                                                fontSize: 15,
-                                                fontWeight: _bold,
-                                                height: 1.2,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
+                                      _LyricsButton(player, title),
                                       _Control(
                                         'Queue',
                                         Icons.queue_music_rounded,
@@ -437,5 +384,59 @@ class _Control extends StatelessWidget {
     padding: EdgeInsets.zero,
     color: active ? _ink : _white,
     icon: Icon(icon),
+  );
+}
+
+class _LyricsButton extends StatelessWidget {
+  const _LyricsButton(this.player, this.title);
+  final _Player player;
+  final String title;
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<String?>(
+    key: ValueKey(player.index),
+    future: player.lyrics,
+    builder: (context, snapshot) {
+      final lyrics = snapshot.data;
+      return TextButton(
+        onPressed: lyrics == null
+            ? null
+            : () => showModalBottomSheet<void>(
+                context: context,
+                showDragHandle: true,
+                builder: (_) => SafeArea(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(32),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          title,
+                          style: const TextStyle(fontWeight: _bold, fontSize: 20),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(lyrics),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+        style: TextButton.styleFrom(
+          foregroundColor: _white,
+          disabledForegroundColor: Colors.white38,
+          padding: EdgeInsets.zero,
+        ),
+        child: const Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.keyboard_arrow_up_rounded, size: 22),
+            Text(
+              'Lyrics',
+              style: TextStyle(fontSize: 15, fontWeight: _bold, height: 1.2),
+            ),
+          ],
+        ),
+      );
+    },
   );
 }

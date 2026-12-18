@@ -62,6 +62,16 @@ class MusicApi {
   Future<void> createArtist(String name, String username) =>
       api.post('/artists', data: {'name': name, 'username': username});
 
+  Future<String?> lyrics(int id) async {
+    try {
+      final response = await api.get<Json>('/tracks/$id/lyrics');
+      final text = response.data?['lyrics'];
+      return text is String && text.trim().isNotEmpty ? text.trim() : null;
+    } on DioException {
+      return null;
+    }
+  }
+
   Future<List<Track>> tracks() async {
     final result = await api.get<List>('/me/tracks');
     return result.data!.cast<Json>().map(Track.new).toList();

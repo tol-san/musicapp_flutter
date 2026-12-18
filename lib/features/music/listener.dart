@@ -76,6 +76,8 @@ class _Player extends ChangeNotifier {
       disposed = false,
       reported = false;
   String? error;
+  Future<String?>? _lyrics;
+  Future<String?>? get lyrics => _lyrics ??= api?.lyrics(tracks[index].id);
   _Entry get track => queue[index];
   int get duration => api == null
       ? const [204, 243, 209, 215][index]
@@ -199,6 +201,7 @@ class _Player extends ChangeNotifier {
 
   Future<void> select(int value) async {
     final ticket = ++generation;
+    if (index != value % queue.length) _lyrics = null;
     index = value % queue.length;
     seconds = 0;
     if (api == null) {
@@ -227,6 +230,14 @@ class _Player extends ChangeNotifier {
       await audio!.play();
     } catch (_) {
       fail(ticket);
+    }
+  }
+
+  void playOrPause(int i) {
+    if (i == index) {
+      togglePlaying();
+    } else {
+      select(i);
     }
   }
 
@@ -384,21 +395,20 @@ class _Library extends StatelessWidget {
           shelf('Trending', indices('trending')),
         _Section(
           'All Songs',
-          Column(
-            children: [
-              for (final (i, (art, title, artist)) in player.queue.indexed)
-                ListTile(
-                  contentPadding: _inset,
-                  leading: _Art(art, 48),
-                  title: _Labels(title, artist),
-                  trailing: const Icon(
-                    Icons.play_circle_outline_rounded,
-                    color: _purple,
-                    size: 28,
+          ListenableBuilder(
+            listenable: player,
+            builder: (context, _) => Column(
+              children: [
+                for (final (i, (art, title, artist)) in player.queue.indexed)
+                  ListTile(
+                    contentPadding: _inset,
+                    leading: _Art(art, 48),
+                    title: _Labels(title, artist),
+                    trailing: _SongControl(player, i),
+                    onTap: () => player.playOrPause(i),
                   ),
-                  onTap: () => play(i),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ],
@@ -478,16 +488,47 @@ class _QueueState extends State<_Queue> {
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontFamily: 'Poppins', fontSize: 13),
                 ),
-                trailing: current ? const Icon(Icons.graphic_eq_rounded) : null,
-                onTap: () {
-                  player.select(i);
-                  Navigator.pop(context);
-                },
+                trailing: current ? _SongControl(player, i) : null,
+                onTap: () => player.playOrPause(i),
               );
             },
           ),
         ),
       ),
+    );
+  }
+}
+
+class _SongControl extends StatelessWidget {
+  const _SongControl(this.player, this.index);
+  final _Player player;
+  final int index;
+
+  @override
+  Widget build(BuildContext context) {
+    final current = player.index == index;
+    final playing = current && player.playing;
+    if (current && player.busy && !player.loaded) {
+      return const SizedBox.square(
+        dimension: 48,
+        child: Center(
+          child: SizedBox.square(
+            dimension: 20,
+            child: CircularProgressIndicator(strokeWidth: 2, color: _purple),
+          ),
+        ),
+      );
+    }
+    return IconButton(
+      tooltip: playing ? 'Pause' : 'Play',
+      color: _purple,
+      iconSize: 28,
+      icon: Icon(
+        playing
+            ? Icons.pause_circle_outline_rounded
+            : Icons.play_circle_outline_rounded,
+      ),
+      onPressed: () => player.playOrPause(index),
     );
   }
 }
