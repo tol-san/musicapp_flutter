@@ -7,6 +7,7 @@ import '../../features/auth/ui/code_page.dart';
 import '../../features/auth/ui/login_page.dart';
 import '../../features/auth/ui/signup_page.dart';
 import '../../features/onboarding/ui/get_started_page.dart';
+import '../../features/music/studio_page.dart';
 
 final routerProvider = Provider<GoRouter>((ref) {
   final refresh = ValueNotifier(0);
@@ -44,27 +45,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/code',
         builder: (_, s) => CodePage(email: s.extra as String),
       ),
-      GoRoute(path: '/', builder: (_, _) => const HomePlaceholder()),
+      GoRoute(path: '/', builder: (_, _) => const StudioPage()),
     ],
   );
 });
-
-class HomePlaceholder extends ConsumerWidget {
-  const HomePlaceholder({super.key});
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final user = ref.watch(authControllerProvider).value;
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Home'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.logout),
-            onPressed: () => ref.read(authControllerProvider.notifier).logout(),
-          ),
-        ],
-      ),
-      body: Center(child: Text('Hello ${user?.displayName ?? user?.email}')),
-    );
-  }
-}

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -5,18 +7,25 @@ import 'package:musicapp_flutter/features/auth/data/auth_api.dart';
 import 'package:musicapp_flutter/features/auth/data/user.dart';
 import 'package:musicapp_flutter/features/auth/state/auth_controller.dart';
 import 'package:musicapp_flutter/main.dart';
+import 'package:musicapp_flutter/features/music/music_api.dart';
+
+import 'fake_music.dart';
 
 class _Api extends Fake implements AuthApi {
   int sent = 0;
+  final sending = Completer<void>();
+  final verifying = Completer<void>();
   @override
   Future<void> startSignup(String email) async {
     expect(email, 'hello42@example.com');
     sent++;
+    await sending.future;
   }
 
   @override
   Future<String> verifySignup(String email, String code) async {
     expect(code, '2468');
+    await verifying.future;
     return 'verified';
   }
 }
@@ -48,6 +57,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            musicProvider.overrideWithValue(NewArtistApi()),
             authApiProvider.overrideWithValue(api),
             authControllerProvider.overrideWith(_Auth.new),
           ],
@@ -66,14 +76,23 @@ void main() {
       await tap('Sign up free');
       await tap('Next');
       expect(find.text('Enter a valid email address.'), findsOneWidget);
+      Future<void> checkPending(String label, Completer<void> request) async {
+        final button = find.widgetWithText(FilledButton, label);
+        await tester.tap(button);
+        await tester.pump();
+        expect(tester.widget<FilledButton>(button).onPressed, isNull);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        request.complete();
+        await tester.pumpAndSettle();
+      }
+
       await enter('hello42@example.com');
-      await tap('Next');
+      await checkPending('Next', api.sending);
       expect(find.textContaining('*****42@example.com'), findsOneWidget);
       await tap('Resend code');
       expect(api.sent, 2);
       await enter('2468');
-      await tester.tap(find.widgetWithText(FilledButton, 'Verify code'));
-      await tester.pumpAndSettle();
+      await checkPending('Verify code', api.verifying);
       await enter('1234567');
       await tap('Next');
       expect(find.text('Use at least 8 characters.'), findsOneWidget);

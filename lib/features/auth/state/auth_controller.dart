@@ -47,6 +47,15 @@ class AuthController extends AsyncNotifier<User?> {
   }
 
   // Methods throw on failure so the UI can show the message.
+  Future<void> login(String email, String password) async =>
+      _complete(await _api.login(email, password));
+
+  Future<void> resetPassword(
+    String grant,
+    String password,
+    String confirmation,
+  ) async => _complete(await _api.resetPassword(grant, password, confirmation));
+
   Future<void> sendCode(String email) => _api.emailStart(email);
 
   Future<void> verifyCode(String email, String code) async =>

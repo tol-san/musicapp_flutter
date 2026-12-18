@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/network/dio_client.dart';
 import '../data/auth_api.dart';
+import 'verification_code_input.dart';
 import '../state/auth_controller.dart';
 
 const _ink = Color(0xff0d2232);
@@ -245,7 +246,9 @@ class _SignupPageState extends ConsumerState<SignupPage> {
                       child: FilledButton(
                         style: FilledButton.styleFrom(
                           backgroundColor: _purple,
-                          disabledBackgroundColor: _purple,
+                          disabledBackgroundColor: last
+                              ? _purple
+                              : const Color(0xff9274a8),
                           foregroundColor: Colors.white,
                           minimumSize: const Size(0, 49),
                           shape: RoundedRectangleBorder(
@@ -255,7 +258,7 @@ class _SignupPageState extends ConsumerState<SignupPage> {
                           ),
                         ),
                         onPressed: _busy ? null : () => _submit(),
-                        child: _busy
+                        child: _busy && last
                             ? const SizedBox.square(
                                 dimension: 20,
                                 child: CircularProgressIndicator(
@@ -379,7 +382,8 @@ class _SignupPageState extends ConsumerState<SignupPage> {
         style: _body,
       ),
       const SizedBox(height: 20),
-      _CodeInput(
+      VerificationCodeInput(
+        digits: 4,
         controller: _code,
         enabled: !_busy,
         onSubmit: () => _submit(),
@@ -395,73 +399,4 @@ class _SignupPageState extends ConsumerState<SignupPage> {
       ),
     ];
   }
-}
-
-// One editable field supports paste, backspace and OS one-time-code autofill.
-class _CodeInput extends StatelessWidget {
-  const _CodeInput({
-    required this.controller,
-    required this.enabled,
-    required this.onSubmit,
-    required this.onChange,
-  });
-  final TextEditingController controller;
-  final bool enabled;
-  final VoidCallback onSubmit, onChange;
-
-  @override
-  Widget build(BuildContext context) => Stack(
-    children: [
-      ValueListenableBuilder(
-        valueListenable: controller,
-        builder: (context, value, _) => ExcludeSemantics(
-          child: Row(
-            children: [
-              for (int i = 0; i < 4; i++) ...[
-                if (i > 0) const SizedBox(width: 8),
-                Expanded(
-                  child: Container(
-                    height: 52,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: const Color(0xfff8f8f8),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: const Color(0xffc2b8cb)),
-                    ),
-                    child: Text(
-                      i < value.text.length ? value.text[i] : '',
-                      style: _body.copyWith(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 23,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-      Positioned.fill(
-        child: Semantics(
-          label: 'Four-digit verification code',
-          child: TextField(
-            controller: controller,
-            enabled: enabled,
-            keyboardType: TextInputType.number,
-            autofillHints: const [AutofillHints.oneTimeCode],
-            showCursor: false,
-            style: const TextStyle(color: Colors.transparent),
-            inputFormatters: [
-              FilteringTextInputFormatter.digitsOnly,
-              LengthLimitingTextInputFormatter(4),
-            ],
-            decoration: const InputDecoration(border: InputBorder.none),
-            onChanged: (_) => onChange(),
-            onSubmitted: (_) => onSubmit(),
-          ),
-        ),
-      ),
-    ],
-  );
 }

@@ -17,6 +17,39 @@ class AuthApi {
     user: User.fromJson(r.data['user'] as Map<String, dynamic>),
   );
 
+  Future<AuthResult> login(String email, String password) async => _parse(
+    await _dio.post(
+      '/auth/login',
+      data: {'email': email, 'password': password},
+    ),
+  );
+
+  Future<void> requestPasswordReset(String email) =>
+      _dio.post('/auth/password/start', data: {'email': email});
+
+  Future<String> verifyPasswordReset(String email, String code) async {
+    final response = await _dio.post(
+      '/auth/password/verify',
+      data: {'email': email, 'code': code},
+    );
+    return response.data['grant'] as String;
+  }
+
+  Future<AuthResult> resetPassword(
+    String grant,
+    String password,
+    String confirmation,
+  ) async => _parse(
+    await _dio.post(
+      '/auth/password/reset',
+      data: {
+        'grant': grant,
+        'password': password,
+        'confirm_password': confirmation,
+      },
+    ),
+  );
+
   Future<void> emailStart(String email) =>
       _dio.post('/auth/email/start', data: {'email': email});
 

@@ -79,7 +79,7 @@ void main() {
       expect(find.byType(SnackBar), findsNothing);
       await tester.tap(find.text('Log in'));
       await tester.pumpAndSettle();
-      expect(find.text('Send code'), findsOneWidget);
+      expect(find.text('Welcome back'), findsOneWidget);
       await tester.binding.handlePopRoute();
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
