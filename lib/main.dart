@@ -17,6 +17,7 @@ class App extends ConsumerWidget {
   const App({super.key});
   @override
   Widget build(BuildContext context, WidgetRef ref) => MaterialApp.router(
+        debugShowCheckedModeBanner: false,
         routerConfig: ref.watch(routerProvider),
         theme: ThemeData(useMaterial3: true),
       );
