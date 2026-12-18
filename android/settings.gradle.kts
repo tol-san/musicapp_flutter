@@ -24,3 +24,6 @@ plugins {
 }
 
 include(":app")
+
+// Local Android implementation of the pinned just_audio package.
+project(":just_audio").projectDir = file("just_audio/android")

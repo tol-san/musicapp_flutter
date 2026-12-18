@@ -1,12 +1,26 @@
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:just_audio/just_audio.dart';
 
 import '../../core/network/dio_client.dart';
 import '../../core/storage/audio_cache_stub.dart'
     if (dart.library.io) '../../core/storage/audio_cache.dart';
 import '../../core/storage/session_cache.dart';
 import '../auth/state/auth_controller.dart';
+
+AudioPlayer createMusicPlayer() => AudioPlayer(
+  audioLoadConfiguration: const AudioLoadConfiguration(
+    androidLoadControl: AndroidLoadControl(
+      minBufferDuration: Duration(seconds: 30),
+      maxBufferDuration: Duration(seconds: 60),
+      bufferForPlaybackDuration: Duration(seconds: 1),
+      bufferForPlaybackAfterRebufferDuration: Duration(seconds: 2),
+      backBufferDuration: Duration(seconds: 30),
+      prioritizeTimeOverSizeThresholds: true,
+    ),
+  ),
+);
 
 final musicProvider = Provider.autoDispose((ref) {
   // Signed storage requests must never pass through the session interceptor.
@@ -203,7 +217,7 @@ class MusicApi {
 // A null position suspends speculative downloads.
 typedef Prefetch = void Function(int? position, int? nextId);
 
-/// Retry the original signed URL if a device cannot load loopback media.
+/// Retry the original signed URL if the cache integration is unavailable.
 /// A superseded selection must never take over the player during the retry.
 extension PlaybackSource on MusicApi {
   Future<Prefetch?> loadStream(
@@ -222,7 +236,10 @@ extension PlaybackSource on MusicApi {
       await setUrl(direct);
       return null;
     }
-    if (!isCurrent() || !url.startsWith('http://127.0.0.1:')) return null;
+    if (!isCurrent()) return null;
+    if (!url.startsWith('http://127.0.0.1:') &&
+        !Uri.parse(url).fragment.startsWith('noise7-'))
+      return null;
     final cache = _audio;
     if (cache == null) return null;
     return (position, nextId) => cache.prefetch(url, position, nextId, api);

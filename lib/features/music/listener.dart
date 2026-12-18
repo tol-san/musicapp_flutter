@@ -78,6 +78,10 @@ class _Player extends ChangeNotifier {
       disposed = false,
       reported = false;
   String? error;
+  // Progress changes should repaint only the two progress bars.
+  late final progress = ValueNotifier<double>(seconds.toDouble());
+  Duration? _queuedSeek;
+  bool _seeking = false;
   Prefetch? _prefetch;
   int? _shuffleIndex;
 
@@ -91,7 +95,13 @@ class _Player extends ChangeNotifier {
   void _updatePrefetch() {
     final update = _prefetch;
     if (update == null) return;
-    if (!loaded || !playing || busy || !listened.isRunning) {
+    if (!loaded || !playing || busy || _seeking || !listened.isRunning) {
+      update(null, null);
+      return;
+    }
+    // Leave the connection to the native player while it fills its buffer.
+    final buffered = audio!.bufferedPosition.inSeconds;
+    if (buffered < duration - 1 && buffered - seconds < 8) {
       update(null, null);
       return;
     }
@@ -151,7 +161,14 @@ class _Player extends ChangeNotifier {
   }
 
   void connect() {
-    final engine = audio ??= AudioPlayer();
+    final supplied = audio;
+    final engine = audio ??= createMusicPlayer();
+    final positions =
+        supplied?.positionStream ??
+        engine.createPositionStream(
+          minPeriod: const Duration(milliseconds: 50),
+          maxPeriod: const Duration(milliseconds: 50),
+        );
     subscriptions.add(
       engine.playerStateStream.listen((state) {
         if (disposed || !loaded) return;
@@ -176,9 +193,12 @@ class _Player extends ChangeNotifier {
       }),
     );
     subscriptions.add(
-      engine.positionStream.listen((position) {
-        if (disposed || !loaded) return;
-        final value = position.inSeconds.clamp(0, duration);
+      positions.listen((position) {
+        if (disposed || !loaded || _seeking) return;
+        progress.value = (position.inMilliseconds / 1000)
+            .clamp(0.0, duration.toDouble())
+            .toDouble();
+        final value = progress.value.floor();
         if (!reported &&
             listened.elapsed.inSeconds >= math.min(30, (duration + 1) ~/ 2)) {
           reported = true;
@@ -191,7 +211,6 @@ class _Player extends ChangeNotifier {
         if (value != seconds) {
           seconds = value;
           _updatePrefetch();
-          notifyListeners();
         }
       }),
     );
@@ -224,12 +243,31 @@ class _Player extends ChangeNotifier {
     }
   }
 
-  void seek(double value) {
-    if (api != null && !loaded) return;
-    seconds = value.round();
+  Future<void> seek(double value) async {
+    if (disposed || (api != null && !loaded)) return;
+    progress.value = value;
+    seconds = value.floor();
+    if (audio == null) return;
+    // Rapid taps replace the waiting target without overlapping native seeks.
+    _queuedSeek = Duration(milliseconds: (value * 1000).round());
+    if (_seeking) return;
+    final ticket = generation;
+    _seeking = true;
     _updatePrefetch();
-    notifyListeners();
-    if (audio != null) control(() => audio!.seek(Duration(seconds: seconds)));
+    try {
+      while (_queuedSeek != null && ticket == generation && !disposed) {
+        final target = _queuedSeek!;
+        _queuedSeek = null;
+        await audio!.seek(target);
+      }
+    } catch (_) {
+      fail(ticket);
+    } finally {
+      if (ticket == generation && !disposed) {
+        _seeking = false;
+        _updatePrefetch();
+      }
+    }
   }
 
   Future<void> select(int value) async {
@@ -237,7 +275,10 @@ class _Player extends ChangeNotifier {
     _shuffleIndex = null;
     final ticket = ++generation;
     index = value % queue.length;
+    _seeking = false;
+    _queuedSeek = null;
     seconds = 0;
+    progress.value = 0;
     if (api == null) {
       playing = true;
       notifyListeners();
@@ -289,6 +330,7 @@ class _Player extends ChangeNotifier {
     for (final sub in subscriptions) {
       sub.cancel();
     }
+    progress.dispose();
     audio?.dispose();
     super.dispose();
   }

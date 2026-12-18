@@ -6,17 +6,21 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart'
+    show MethodChannel, MissingPluginException, PlatformException;
 import 'package:path_provider/path_provider.dart';
 
 import '../config/env.dart';
 
+part 'android_audio_cache.dart';
 part 'audio_prefetch.dart';
 
-/// The backend emits relative VOD playlists. Keeping their directory layout on
-/// loopback lets the native HLS player choose bitrates and seek as usual.
+/// Android streams through Media3. Other native platforms retain the
+/// loopback cache for relative VOD playlists.
 class AudioCache {
   AudioCache(this._storage, this._userId);
 
+  late final _android = Platform.isAndroid ? _AndroidAudioCache(_userId) : null;
   final Dio _storage;
   final int _userId;
   final _routes = <String, _StreamRoute>{};
@@ -47,6 +51,8 @@ class AudioCache {
         !expires.isAfter(DateTime.now())) {
       return url;
     }
+    final android = _android;
+    if (android != null) return android.playbackUri(origin);
     try {
       final server = await (_binding ??= _bind());
       if (_disposed) return url;
@@ -70,6 +76,11 @@ class AudioCache {
 
   void prefetch(String url, int? position, int? nextId, Dio api) {
     if (_disposed) return;
+    final android = _android;
+    if (android != null) {
+      android.update(api, position == null ? null : nextId);
+      return;
+    }
     final uri = Uri.parse(url);
     if (uri.port != _server?.port || uri.pathSegments.length != 2) return;
     final route = _routes[uri.pathSegments.first];
@@ -90,6 +101,9 @@ class AudioCache {
 
   String? directUrl(String url) {
     final uri = Uri.parse(url);
+    if (_android != null && uri.fragment == _android?.scope) {
+      return uri.removeFragment().toString();
+    }
     if (_disposed ||
         uri.host != '127.0.0.1' ||
         uri.port != _server?.port ||
@@ -116,11 +130,16 @@ class AudioCache {
       final Uint8List bytes;
       try {
         if (path.endsWith('.ts')) route.variant = path.split('/').first;
-        route.foreground++;
+        route.foreground.update(path, (count) => count + 1, ifAbsent: () => 1);
         try {
           bytes = await route.load(_storage, path);
         } finally {
-          route.foreground--;
+          final remaining = route.foreground[path]! - 1;
+          if (remaining == 0) {
+            route.foreground.remove(path);
+          } else {
+            route.foreground[path] = remaining;
+          }
           if (_prefetch?.current == route) _prefetch?._pump();
         }
       } catch (_) {
@@ -173,6 +192,7 @@ class AudioCache {
 
   void dispose() {
     _disposed = true;
+    _android?.cancel();
     _prefetch?.stop();
     _routes.clear();
     _server?.close(force: true);
@@ -185,7 +205,7 @@ class _StreamRoute {
   final DateTime expires;
   final String scope;
   String? variant;
-  int foreground = 0;
+  final foreground = <String, int>{};
   final playlists = <String, List<_Segment>>{};
   final ready = <String>{};
   final _versions = <String, String>{};
@@ -304,7 +324,12 @@ class _SegmentStore {
       }
       final size = _sizes.remove(file.path);
       if (size != null) _sizes[file.path] = size;
-      await file.setLastModified(DateTime.now());
+      // A metadata update must not delay or invalidate a successful read.
+      unawaited(
+        file
+            .setLastModified(DateTime.now())
+            .then<void>((_) {}, onError: (Object _) {}),
+      );
       return data;
     } catch (_) {
       return null;

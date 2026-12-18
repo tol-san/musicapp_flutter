@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<network-security-config>
-    <!-- Keep the existing debug build's HTTP support for development APIs. -->
-    <base-config cleartextTrafficPermitted="true" />
-</network-security-config>

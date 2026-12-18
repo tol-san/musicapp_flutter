@@ -379,7 +379,7 @@ class _Player extends StatefulWidget {
 }
 
 class _PlayerState extends State<_Player> {
-  final player = AudioPlayer();
+  final player = createMusicPlayer();
   late final StreamSubscription<PlayerException> errors;
   String? error;
   @override

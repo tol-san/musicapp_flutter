@@ -48,8 +48,18 @@ class _Prefetch {
   void stop() {
     _stopped = true;
     _queue.clear();
-    for (final token in _running.values) {
-      token.cancel();
+    _cancelUnused();
+  }
+
+  void _cancelUnused() {
+    for (final entry in _running.entries) {
+      final job = entry.key;
+      // Once the player joins a download it owns that request. Cancelling it
+      // on buffering would force the player to restart the segment.
+      if (!_queue.contains(job) &&
+          !job.route.foreground.containsKey(job.path)) {
+        entry.value.cancel();
+      }
     }
   }
 
@@ -81,9 +91,7 @@ class _Prefetch {
         }
       }
     }
-    for (final entry in _running.entries) {
-      if (!_queue.contains(entry.key)) entry.value.cancel();
-    }
+    _cancelUnused();
     _pump();
   }
 
@@ -101,10 +109,11 @@ class _Prefetch {
   }
 
   void _pump() {
-    if (_stopped || current.expired || current.foreground > 0) return;
+    if (_stopped || current.expired || current.foreground.isNotEmpty) return;
     for (final job in _queue) {
       if (_running.length >= 2) break;
-      if (_running.containsKey(job) ||
+      if (job.route.ready.contains(job.path) ||
+          _running.containsKey(job) ||
           (_failed[job]?.isAfter(DateTime.now()) ?? false))
         continue;
       final token = CancelToken();

@@ -123,7 +123,10 @@ class _NowPlaying extends StatelessWidget {
                                   spinning: player.playing && !player.busy,
                                 ),
                                 const Spacer(flex: 3),
-                                _Timeline(player),
+                                _Timeline(
+                                  player,
+                                  key: ValueKey(player.generation),
+                                ),
                                 const Spacer(flex: 4),
                                 Padding(
                                   padding: EdgeInsets.symmetric(
@@ -319,52 +322,75 @@ class _Disc extends StatelessWidget {
   );
 }
 
-class _Timeline extends StatelessWidget {
-  const _Timeline(this.player);
+class _Timeline extends StatefulWidget {
+  const _Timeline(this.player, {super.key});
   final _Player player;
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 19),
-    child: Column(
-      children: [
-        SliderTheme(
-          data: SliderTheme.of(context).copyWith(
-            trackHeight: 2,
-            trackShape: const RectangularSliderTrackShape(),
-            thumbShape: const RoundSliderThumbShape(
-              enabledThumbRadius: 2,
-              elevation: 0,
-              pressedElevation: 0,
-            ),
-            overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-          ),
-          child: Slider(
-            padding: EdgeInsets.zero,
-            activeColor: _white,
-            inactiveColor: Colors.white54,
-            value: player.seconds.toDouble(),
-            max: player.duration.toDouble(),
-            onChanged: player.seek,
-            semanticFormatterCallback: (v) => _time(v.round()),
-          ),
-        ),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            for (final time in [player.seconds, player.duration])
-              Text(
-                _time(time),
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: _white,
-                  height: 1.3,
+  State<_Timeline> createState() => _TimelineState();
+}
+
+class _TimelineState extends State<_Timeline> {
+  double? _drag;
+
+  @override
+  Widget build(BuildContext context) {
+    final player = widget.player;
+    final enabled = player.api == null || player.loaded;
+    return ValueListenableBuilder<double>(
+      valueListenable: player.progress,
+      builder: (context, position, _) {
+        final value = _drag ?? position;
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 19),
+          child: Column(
+            children: [
+              SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 2,
+                  trackShape: const RectangularSliderTrackShape(),
+                  thumbShape: RoundSliderThumbShape(
+                    enabledThumbRadius: _drag == null ? 4 : 7,
+                    elevation: 0,
+                    pressedElevation: 0,
+                  ),
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 14,
+                  ),
+                ),
+                child: Slider(
+                  padding: EdgeInsets.zero,
+                  activeColor: _white,
+                  inactiveColor: Colors.white54,
+                  value: value,
+                  max: player.duration.toDouble(),
+                  onChanged: enabled ? (v) => setState(() => _drag = v) : null,
+                  onChangeEnd: (v) {
+                    setState(() => _drag = null);
+                    player.seek(v);
+                  },
+                  semanticFormatterCallback: (v) => _time(v.round()),
                 ),
               ),
-          ],
-        ),
-      ],
-    ),
-  );
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  for (final time in [value.floor(), player.duration])
+                    Text(
+                      _time(time),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: _white,
+                        height: 1.3,
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
 }
 
 class _Control extends StatelessWidget {

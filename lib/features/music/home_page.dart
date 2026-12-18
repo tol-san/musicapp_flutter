@@ -617,11 +617,14 @@ class _PlayerBar extends StatelessWidget {
                       ],
                     ),
                   ),
-                  LinearProgressIndicator(
-                    value: player.seconds / player.duration,
-                    minHeight: 2,
-                    color: _white,
-                    backgroundColor: Colors.white24,
+                  ValueListenableBuilder<double>(
+                    valueListenable: player.progress,
+                    builder: (_, position, _) => LinearProgressIndicator(
+                      value: position / player.duration,
+                      minHeight: 2,
+                      color: _white,
+                      backgroundColor: Colors.white24,
+                    ),
                   ),
                 ],
               );
