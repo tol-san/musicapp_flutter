@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.example.musicapp_flutter"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
