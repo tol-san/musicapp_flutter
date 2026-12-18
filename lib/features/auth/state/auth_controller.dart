@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
 import '../../../core/network/dio_client.dart';
+import '../../../core/storage/session_cache.dart';
 import '../data/auth_api.dart';
 import '../data/user.dart';
 
@@ -11,6 +12,17 @@ final authControllerProvider = AsyncNotifierProvider<AuthController, User?>(
 );
 
 class AuthController extends AsyncNotifier<User?> {
+  SessionCache? _cache;
+  SessionCache? get cache => _cache;
+
+  Future<void> _saveProfile(User user) async {
+    await _cache?.write('profile', {
+      'id': user.id,
+      'email': user.email,
+      'display_name': user.displayName,
+    }, const Duration(hours: 1));
+  }
+
   AuthApi get _api => ref.read(authApiProvider);
 
   @override
@@ -26,7 +38,16 @@ class AuthController extends AsyncNotifier<User?> {
     if (token == null) return null;
 
     try {
-      return await _api.me();
+      final cache = SessionCache(token);
+      _cache = cache;
+      final cached = await cache.read<User>(
+        'profile',
+        (json) => User.fromJson(json),
+      );
+      if (cached != null) return cached;
+      final user = await _api.me();
+      await _saveProfile(user);
+      return user;
     } on DioException catch (e) {
       if (e.response?.statusCode == 401) {
         await storage.clear();
@@ -37,12 +58,17 @@ class AuthController extends AsyncNotifier<User?> {
   }
 
   Future<void> _forceLogout() async {
+    final cache = _cache;
+    _cache = null;
     await ref.read(tokenStorageProvider).clear();
+    await cache?.clear();
     state = const AsyncData(null);
   }
 
   Future<void> _complete(AuthResult r) async {
     await ref.read(tokenStorageProvider).write(r.token);
+    _cache = SessionCache(r.token);
+    await _saveProfile(r.user);
     state = AsyncData(r.user);
   }
 

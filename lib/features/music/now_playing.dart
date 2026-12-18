@@ -210,7 +210,11 @@ class _NowPlaying extends StatelessWidget {
                                           }
                                         },
                                       ),
-                                      _LyricsButton(player, title),
+                                      _LyricsButton(
+                                        player,
+                                        title,
+                                        key: ValueKey(player.index),
+                                      ),
                                       _Control(
                                         'Queue',
                                         Icons.queue_music_rounded,
@@ -387,15 +391,23 @@ class _Control extends StatelessWidget {
   );
 }
 
-class _LyricsButton extends StatelessWidget {
-  const _LyricsButton(this.player, this.title);
+class _LyricsButton extends StatefulWidget {
+  const _LyricsButton(this.player, this.title, {super.key});
   final _Player player;
   final String title;
 
   @override
+  State<_LyricsButton> createState() => _LyricsButtonState();
+}
+
+class _LyricsButtonState extends State<_LyricsButton> {
+  late final _lyrics = widget.player.api?.lyrics(
+    widget.player.tracks[widget.player.index].id,
+  );
+
+  @override
   Widget build(BuildContext context) => FutureBuilder<String?>(
-    key: ValueKey(player.index),
-    future: player.lyrics,
+    future: _lyrics,
     builder: (context, snapshot) {
       final lyrics = snapshot.data;
       return TextButton(
@@ -411,8 +423,11 @@ class _LyricsButton extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          title,
-                          style: const TextStyle(fontWeight: _bold, fontSize: 20),
+                          widget.title,
+                          style: const TextStyle(
+                            fontWeight: _bold,
+                            fontSize: 20,
+                          ),
                         ),
                         const SizedBox(height: 12),
                         Text(lyrics),

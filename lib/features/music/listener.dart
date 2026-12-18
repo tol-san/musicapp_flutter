@@ -16,11 +16,13 @@ const _covers = [
 ];
 Widget _cover(String id) {
   if (id.startsWith('https://') || id.startsWith('http://')) {
-    return Image.network(
-      id,
-      fit: BoxFit.cover,
-      excludeFromSemantics: true,
-      errorBuilder: (_, _, _) => _cover('vinyl'),
+    return ExcludeSemantics(
+      child: CachedNetworkImage(
+        imageUrl: id,
+        cacheManager: coverCache,
+        fit: BoxFit.cover,
+        errorWidget: (_, _, _) => _cover('vinyl'),
+      ),
     );
   }
   return Image.asset(
@@ -76,8 +78,6 @@ class _Player extends ChangeNotifier {
       disposed = false,
       reported = false;
   String? error;
-  Future<String?>? _lyrics;
-  Future<String?>? get lyrics => _lyrics ??= api?.lyrics(tracks[index].id);
   _Entry get track => queue[index];
   int get duration => api == null
       ? const [204, 243, 209, 215][index]
@@ -201,7 +201,6 @@ class _Player extends ChangeNotifier {
 
   Future<void> select(int value) async {
     final ticket = ++generation;
-    if (index != value % queue.length) _lyrics = null;
     index = value % queue.length;
     seconds = 0;
     if (api == null) {
@@ -220,9 +219,11 @@ class _Player extends ChangeNotifier {
       if (subscriptions.isEmpty) connect();
       await audio!.pause();
       if (disposed || ticket != generation) return;
-      final url = await api!.stream(tracks[index].id);
-      if (disposed || ticket != generation) return;
-      await audio!.setUrl(url);
+      await api!.loadStream(
+        tracks[index].id,
+        audio!.setUrl,
+        () => !disposed && ticket == generation,
+      );
       if (disposed || ticket != generation) return;
       loaded = true;
       busy = false;

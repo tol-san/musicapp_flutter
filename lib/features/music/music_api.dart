@@ -3,6 +3,10 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/dio_client.dart';
+import '../../core/storage/audio_cache_stub.dart'
+    if (dart.library.io) '../../core/storage/audio_cache.dart';
+import '../../core/storage/session_cache.dart';
+import '../auth/state/auth_controller.dart';
 
 final musicProvider = Provider.autoDispose((ref) {
   // Signed storage requests must never pass through the session interceptor.
@@ -13,7 +17,17 @@ final musicProvider = Provider.autoDispose((ref) {
     ),
   );
   ref.onDispose(() => storage.close(force: true));
-  return MusicApi(ref.watch(dioProvider), storage);
+  final userId = ref.watch(
+    authControllerProvider.select((auth) => auth.value?.id),
+  );
+  final audio = userId == null ? null : AudioCache(storage, userId);
+  if (audio != null) ref.onDispose(audio.dispose);
+  return MusicApi(
+    ref.watch(dioProvider),
+    storage,
+    cache: ref.read(authControllerProvider.notifier).cache,
+    audio: audio,
+  );
 });
 
 const formats = {
@@ -47,7 +61,11 @@ class Track {
 }
 
 class MusicApi {
-  MusicApi(this.api, this.storage);
+  MusicApi(this.api, this.storage, {SessionCache? cache, AudioCache? audio})
+    : _cache = cache,
+      _audio = audio;
+  final SessionCache? _cache;
+  final AudioCache? _audio;
   final Dio api, storage;
 
   Future<String?> artist() async {
@@ -64,9 +82,17 @@ class MusicApi {
 
   Future<String?> lyrics(int id) async {
     try {
+      final key = 'lyrics/$id';
+      final cached = await _cache?.read<String>(
+        key,
+        (value) => value as String,
+      );
+      if (cached != null) return cached;
       final response = await api.get<Json>('/tracks/$id/lyrics');
       final text = response.data?['lyrics'];
-      return text is String && text.trim().isNotEmpty ? text.trim() : null;
+      if (text is! String || text.trim().isEmpty) return null;
+      await _cache?.write(key, text.trim(), const Duration(days: 7));
+      return text.trim();
     } on DioException {
       return null;
     }
@@ -110,23 +136,39 @@ class MusicApi {
   );
 
   Future<Map<String, List<int>>> homeSongs() async {
-    final result = await api.get<Json>('/home', queryParameters: {'limit': 5});
-    return {
-      for (final section in (result.data!['sections'] as List).cast<Json>())
+    Map<String, List<int>> decode(dynamic data) => {
+      for (final section in (data['sections'] as List).cast<Json>())
         if (section['type'] == 'tracks')
           section['key'] as String: (section['items'] as List)
               .cast<Json>()
               .map((e) => e['id'] as int)
               .toList(),
     };
+
+    final cached = await _cache?.read('home', decode);
+    if (cached != null) return cached;
+    final result = await api.get<Json>('/home', queryParameters: {'limit': 5});
+    final home = decode(result.data!);
+    await _cache?.write('home', result.data!, const Duration(minutes: 5));
+    return home;
   }
 
   Future<List<Track>> published() async {
+    List<Track> decode(dynamic data) =>
+        (data as List).cast<Json>().map(Track.new).toList();
+
+    final cached = await _cache?.read('tracks', decode);
+    if (cached != null) return cached;
     final rows = await api.get<List>(
       '/tracks',
       queryParameters: {'limit': 100},
     );
-    return rows.data!.cast<Json>().map(Track.new).toList();
+    final tracks = decode(rows.data!);
+    // Leave Retry functional when the catalog is initially empty.
+    if (tracks.isNotEmpty) {
+      await _cache?.write('tracks', rows.data!, const Duration(minutes: 15));
+    }
+    return tracks;
   }
 
   Future<void> like(int id, bool liked) async {
@@ -136,6 +178,7 @@ class MusicApi {
     } else {
       await api.delete(path);
     }
+    await _cache?.remove('tracks');
   }
 
   Future<void> reportPlay(int id, int seconds) async {
@@ -145,6 +188,35 @@ class MusicApi {
     );
   }
 
-  Future<String> stream(int id) async =>
-      (await api.get<Json>('/tracks/$id/stream')).data!['url'] as String;
+  String? directUrl(String url) => _audio?.directUrl(url);
+
+  Future<String> stream(int id) async {
+    // Always ask for playback permission, even if every segment is on disk.
+    final data = (await api.get<Json>('/tracks/$id/stream')).data!;
+    final url = data['url'] as String;
+    final expires = DateTime.tryParse(data['expires_at'] as String? ?? '');
+    if (_audio == null || expires == null) return url;
+    return _audio.stream(id, url, expires);
+  }
+}
+
+/// Retry the original signed URL if a device cannot load loopback media.
+/// A superseded selection must never take over the player during the retry.
+extension PlaybackSource on MusicApi {
+  Future<void> loadStream(
+    int id,
+    Future<Duration?> Function(String) setUrl,
+    bool Function() isCurrent,
+  ) async {
+    final url = await stream(id);
+    if (!isCurrent()) return;
+    try {
+      await setUrl(url);
+    } catch (_) {
+      if (!isCurrent()) return;
+      final direct = directUrl(url);
+      if (direct == null) rethrow;
+      await setUrl(direct);
+    }
+  }
 }

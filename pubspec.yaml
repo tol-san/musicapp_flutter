@@ -40,6 +40,10 @@ dependencies:
   audio_session: ^0.2.4
   file_picker: ^13.6.3
   cached_network_image: ^4.1.2
+  crypto: ^3.0.8
+  flutter_cache_manager: ^3.6.0
+  path_provider: ^2.1.7
+  sqflite: ^2.4.7
   freezed_annotation: ^3.1.0
   json_annotation: ^4.9.0
   material_ui: ^1.12.0

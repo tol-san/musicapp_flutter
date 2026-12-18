@@ -400,9 +400,11 @@ class _PlayerState extends State<_Player> {
   Future<void> start() async {
     setState(() => error = null);
     try {
-      final url = await widget.api.stream(widget.track.id);
-      if (!mounted) return;
-      await player.setUrl(url);
+      await widget.api.loadStream(
+        widget.track.id,
+        player.setUrl,
+        () => mounted,
+      );
       if (mounted) await player.play();
     } catch (e) {
       if (mounted) {
