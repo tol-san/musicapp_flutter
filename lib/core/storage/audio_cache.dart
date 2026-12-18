@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -8,6 +9,8 @@ import 'package:dio/dio.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../config/env.dart';
+
+part 'audio_prefetch.dart';
 
 /// The backend emits relative VOD playlists. Keeping their directory layout on
 /// loopback lets the native HLS player choose bitrates and seek as usual.
@@ -63,6 +66,28 @@ class AudioCache {
     }
   }
 
+  _Prefetch? _prefetch;
+
+  void prefetch(String url, int? position, int? nextId, Dio api) {
+    if (_disposed) return;
+    final uri = Uri.parse(url);
+    if (uri.port != _server?.port || uri.pathSegments.length != 2) return;
+    final route = _routes[uri.pathSegments.first];
+    if (route == null) return;
+    if (position == null || route.expired) {
+      if (_prefetch?.current == route) {
+        _prefetch?.stop();
+        _prefetch = null;
+      }
+      return;
+    }
+    if (_prefetch?.current != route) {
+      _prefetch?.stop();
+      _prefetch = _Prefetch(route, api, _storage, _userId);
+    }
+    _prefetch!.update(position, nextId);
+  }
+
   String? directUrl(String url) {
     final uri = Uri.parse(url);
     if (_disposed ||
@@ -90,7 +115,14 @@ class AudioCache {
       }
       final Uint8List bytes;
       try {
-        bytes = await route.load(_storage, path);
+        if (path.endsWith('.ts')) route.variant = path.split('/').first;
+        route.foreground++;
+        try {
+          bytes = await route.load(_storage, path);
+        } finally {
+          route.foreground--;
+          if (_prefetch?.current == route) _prefetch?._pump();
+        }
       } catch (_) {
         response.statusCode = HttpStatus.badGateway;
         return;
@@ -141,6 +173,7 @@ class AudioCache {
 
   void dispose() {
     _disposed = true;
+    _prefetch?.stop();
     _routes.clear();
     _server?.close(force: true);
   }
@@ -151,17 +184,30 @@ class _StreamRoute {
   final Uri origin;
   final DateTime expires;
   final String scope;
+  String? variant;
+  int foreground = 0;
+  final playlists = <String, List<_Segment>>{};
+  final ready = <String>{};
   final _versions = <String, String>{};
   final _pending = <String, Future<Uint8List>>{};
 
   bool get expired => !expires.isAfter(DateTime.now());
 
-  Future<Uint8List> load(Dio storage, String path) =>
-      _pending[path] ??= _fetch(storage, path).whenComplete(() {
-        _pending.remove(path);
-      });
+  Future<Uint8List> load(Dio storage, String path, {CancelToken? token}) async {
+    // Native playback can join a speculative request. If a seek cancelled it,
+    // retry for the player instead of returning a playback error.
+    try {
+      return await (_pending[path] ??= _fetch(storage, path, token)
+          .whenComplete(() {
+            _pending.remove(path);
+          }));
+    } on DioException catch (e) {
+      if (token != null || !CancelToken.isCancel(e)) rethrow;
+      return load(storage, path);
+    }
+  }
 
-  Future<Uint8List> _fetch(Dio storage, String path) async {
+  Future<Uint8List> _fetch(Dio storage, String path, CancelToken? token) async {
     // Fetch small manifests live. A changed playlist gives its audio a new key.
     // Expiring signatures are never written to disk.
     final variant = path.split('/').first;
@@ -170,10 +216,14 @@ class _StreamRoute {
     if (path.endsWith('.ts') && version != null) {
       key = sha256.convert(utf8.encode('$scope/$version/$path')).toString();
       final cached = await _segments.read(key);
-      if (cached != null) return cached;
+      if (cached != null) {
+        ready.add(path);
+        return cached;
+      }
     }
     final result = await storage.getUri<List<int>>(
       origin.resolve(path),
+      cancelToken: token,
       options: Options(
         responseType: ResponseType.bytes,
         followRedirects: false,
@@ -185,10 +235,16 @@ class _StreamRoute {
     }
     final bytes = data is Uint8List ? data : Uint8List.fromList(data);
     if (path.endsWith('/index.m3u8')) {
-      _versions[variant] = sha256.convert(bytes).toString();
+      final hash = sha256.convert(bytes).toString();
+      if (_versions[variant] != hash) {
+        ready.removeWhere((name) => name.startsWith('$variant/'));
+        _versions[variant] = hash;
+        playlists[variant] = _playlist(variant, bytes);
+      }
     } else if (key != null && bytes.first == 0x47 && bytes.length % 188 == 0) {
       // Only commit complete MPEG transport packets.
       _segments.save(key, bytes);
+      ready.add(path);
     }
     return bytes;
   }
@@ -203,6 +259,7 @@ class _SegmentStore {
   static const _limit = 500 * 1000 * 1000;
   late final Future<Directory> _directory = _open();
   final _sizes = <String, int>{};
+  final _saving = <String, Uint8List>{};
   int _total = 0;
   Future<void> _writes = Future.value();
   bool _indexed = false;
@@ -234,6 +291,10 @@ class _SegmentStore {
   }
 
   Future<Uint8List?> read(String key) async {
+    // A player request may arrive while a prefetched file is still being
+    // indexed or written. Reuse those bytes until the atomic rename finishes.
+    final pending = _saving[key];
+    if (pending != null) return pending;
     try {
       final file = File('${(await _directory).path}/$key.ts');
       if (!await file.exists()) return null;
@@ -251,7 +312,8 @@ class _SegmentStore {
   }
 
   void save(String key, Uint8List data) {
-    if (data.length > _limit) return;
+    if (data.length > _limit || _saving.containsKey(key)) return;
+    _saving[key] = data;
     _writes = _writes
         .then((_) async {
           if (!_indexed) await _index();
@@ -273,6 +335,9 @@ class _SegmentStore {
         .catchError((Object _) {
           // Reconcile any partial writes or externally removed files next time.
           _indexed = false;
+        })
+        .whenComplete(() {
+          _saving.remove(key);
         });
   }
 }

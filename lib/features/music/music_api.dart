@@ -200,23 +200,31 @@ class MusicApi {
   }
 }
 
+// A null position suspends speculative downloads.
+typedef Prefetch = void Function(int? position, int? nextId);
+
 /// Retry the original signed URL if a device cannot load loopback media.
 /// A superseded selection must never take over the player during the retry.
 extension PlaybackSource on MusicApi {
-  Future<void> loadStream(
+  Future<Prefetch?> loadStream(
     int id,
     Future<Duration?> Function(String) setUrl,
     bool Function() isCurrent,
   ) async {
     final url = await stream(id);
-    if (!isCurrent()) return;
+    if (!isCurrent()) return null;
     try {
       await setUrl(url);
     } catch (_) {
-      if (!isCurrent()) return;
+      if (!isCurrent()) return null;
       final direct = directUrl(url);
       if (direct == null) rethrow;
       await setUrl(direct);
+      return null;
     }
+    if (!isCurrent() || !url.startsWith('http://127.0.0.1:')) return null;
+    final cache = _audio;
+    if (cache == null) return null;
+    return (position, nextId) => cache.prefetch(url, position, nextId, api);
   }
 }

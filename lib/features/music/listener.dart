@@ -78,6 +78,32 @@ class _Player extends ChangeNotifier {
       disposed = false,
       reported = false;
   String? error;
+  Prefetch? _prefetch;
+  int? _shuffleIndex;
+
+  int get _upNext {
+    if (!shuffle || queue.length < 2) return (index + 1) % queue.length;
+    // Keep the choice stable from prefetch through the actual transition.
+    return _shuffleIndex ??=
+        (index + 1 + math.Random().nextInt(queue.length - 1)) % queue.length;
+  }
+
+  void _updatePrefetch() {
+    final update = _prefetch;
+    if (update == null) return;
+    if (!loaded || !playing || busy || !listened.isRunning) {
+      update(null, null);
+      return;
+    }
+    final nearEnd = duration - seconds <= 45 && tracks[index].seconds != null;
+    update(seconds, nearEnd ? tracks[repeat ? index : _upNext].id : null);
+  }
+
+  void _stopPrefetch() {
+    _prefetch?.call(null, null);
+    _prefetch = null;
+  }
+
   _Entry get track => queue[index];
   int get duration => api == null
       ? const [204, 243, 209, 215][index]
@@ -85,11 +111,14 @@ class _Player extends ChangeNotifier {
   bool get liked => favorites.contains(index);
   void toggleShuffle() {
     shuffle = !shuffle;
+    _shuffleIndex = null;
+    _updatePrefetch();
     notifyListeners();
   }
 
   void toggleRepeat() {
     repeat = !repeat;
+    _updatePrefetch();
     notifyListeners();
   }
 
@@ -115,6 +144,7 @@ class _Player extends ChangeNotifier {
   void fail(int ticket) {
     if (disposed || generation != ticket) return;
     listened.stop();
+    _stopPrefetch();
     playing = busy = loaded = false;
     error = 'Playback failed · Tap play to retry';
     notifyListeners();
@@ -141,6 +171,7 @@ class _Player extends ChangeNotifier {
         } else {
           listened.stop();
         }
+        _updatePrefetch();
         notifyListeners();
       }),
     );
@@ -159,6 +190,7 @@ class _Player extends ChangeNotifier {
         }
         if (value != seconds) {
           seconds = value;
+          _updatePrefetch();
           notifyListeners();
         }
       }),
@@ -195,11 +227,14 @@ class _Player extends ChangeNotifier {
   void seek(double value) {
     if (api != null && !loaded) return;
     seconds = value.round();
+    _updatePrefetch();
     notifyListeners();
     if (audio != null) control(() => audio!.seek(Duration(seconds: seconds)));
   }
 
   Future<void> select(int value) async {
+    _stopPrefetch();
+    _shuffleIndex = null;
     final ticket = ++generation;
     index = value % queue.length;
     seconds = 0;
@@ -219,12 +254,13 @@ class _Player extends ChangeNotifier {
       if (subscriptions.isEmpty) connect();
       await audio!.pause();
       if (disposed || ticket != generation) return;
-      await api!.loadStream(
+      final prefetch = await api!.loadStream(
         tracks[index].id,
         audio!.setUrl,
         () => !disposed && ticket == generation,
       );
       if (disposed || ticket != generation) return;
+      _prefetch = prefetch;
       loaded = true;
       busy = false;
       notifyListeners();
@@ -243,15 +279,11 @@ class _Player extends ChangeNotifier {
   }
 
   void previous() => select(index - 1);
-  void next() => select(
-    index +
-        1 +
-        (shuffle && queue.length > 1
-            ? math.Random().nextInt(queue.length - 1)
-            : 0),
-  );
+  void next() => select(_upNext);
+
   @override
   void dispose() {
+    _stopPrefetch();
     disposed = true;
     generation++;
     for (final sub in subscriptions) {
