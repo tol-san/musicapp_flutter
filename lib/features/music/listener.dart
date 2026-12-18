@@ -19,6 +19,9 @@ Widget _cover(String id) {
     return ExcludeSemantics(
       child: CachedNetworkImage(
         imageUrl: id,
+        useOldImageOnUrlChange: true,
+        fadeInDuration: const Duration(milliseconds: 200),
+        fadeOutDuration: const Duration(milliseconds: 160),
         cacheManager: coverCache,
         fit: BoxFit.cover,
         errorWidget: (_, _, _) => _cover('vinyl'),
@@ -98,28 +101,15 @@ class _Player extends ChangeNotifier {
   final _positions = Expando<Stream<Duration>>();
   final _standby = <int, _Standby>{};
   final _failedPreparation = <int>{};
-  Timer? _loadingTimer;
-  bool showLoading = false;
-  bool _busy = false;
-  bool get busy => _busy;
-  set busy(bool value) {
-    if (_busy == value) return;
-    _busy = value;
-    _loadingTimer?.cancel();
-    showLoading = false;
-    if (value) {
-      _loadingTimer = Timer(const Duration(milliseconds: 500), () {
-        if (disposed || !busy) return;
-        showLoading = true;
-        notifyListeners();
-      });
-    }
-  }
-
+  bool busy = false;
   final subscriptions = <StreamSubscription<dynamic>>[];
   final favorites = <int>{};
   final listened = Stopwatch();
   int index = 0, seconds, generation = 0;
+  int timelineGeneration = 0;
+  int? _pendingIndex;
+  int? _retryIndex;
+  int get _cursor => _pendingIndex ?? index;
   bool playing,
       shuffle = false,
       repeat = false,
@@ -137,10 +127,10 @@ class _Player extends ChangeNotifier {
   int? _shuffleIndex;
 
   int get _upNext {
-    if (!shuffle || queue.length < 2) return (index + 1) % queue.length;
+    if (!shuffle || queue.length < 2) return (_cursor + 1) % queue.length;
     // Keep the choice stable from prefetch through the actual transition.
     return _shuffleIndex ??=
-        (index + 1 + math.Random().nextInt(queue.length - 1)) % queue.length;
+        (_cursor + 1 + math.Random().nextInt(queue.length - 1)) % queue.length;
   }
 
   void _pruneStandby(Set<int> keep) {
@@ -216,7 +206,7 @@ class _Player extends ChangeNotifier {
       update(null, null);
       return;
     }
-    if (!_externalPlayer) _prepareNeighbours();
+    if (!_externalPlayer && _tail == null) _prepareNeighbours();
     final nearEnd = duration - seconds <= 45 && tracks[index].seconds != null;
     final nextIndex = repeat ? index : _upNext;
     // A prepared native player already buffers its own intro.
@@ -285,12 +275,15 @@ class _Player extends ChangeNotifier {
 
   void fail(int ticket) {
     if (disposed || generation != ticket) return;
+    _endFade();
     if (usesIOSPlayer && loaded && _prefetch != null) {
       unawaited(_recoverIOS());
       return;
     }
     listened.stop();
     _stopPrefetch();
+    _retryIndex = _pendingIndex;
+    _pendingIndex = null;
     playing = busy = loaded = false;
     error = 'Playback failed · Tap play to retry';
     notifyListeners();
@@ -300,7 +293,7 @@ class _Player extends ChangeNotifier {
   // that outlives its signed URL. Recover once without restarting the song.
   Future<void> _recoverIOS() async {
     final ticket = ++generation;
-    final resume = playing;
+    _playOnReady = playing;
     final target = Duration(milliseconds: (progress.value * 1000).round());
     final engine = audio!;
     _stopPrefetch(); // Direct playback cannot re-enter this recovery path.
@@ -322,7 +315,7 @@ class _Player extends ChangeNotifier {
       loaded = true;
       busy = false;
       notifyListeners();
-      if (resume) await engine.play();
+      if (_playOnReady) await engine.play();
     } catch (_) {
       fail(ticket);
     }
@@ -380,6 +373,21 @@ class _Player extends ChangeNotifier {
           seconds = value;
           _updatePrefetch();
         }
+        // Start the normal handoff just before the native end event, only
+        // when the adjacent source is ready and duration is known precisely.
+        if (!_externalPlayer && playing && !busy && !repeat && _tail == null) {
+          final end = engine.duration;
+          if (end != null &&
+              end > const Duration(seconds: 1) &&
+              position < end &&
+              (end - position).inMilliseconds <= _fadeMs) {
+            final target = _upNext;
+            if (_standby[target]?.usable(tracks[target].seconds ?? 900) ==
+                true) {
+              unawaited(select(target));
+            }
+          }
+        }
       }),
     );
     subscriptions.add(
@@ -396,9 +404,16 @@ class _Player extends ChangeNotifier {
       return;
     }
     if (!loaded) {
-      if (!busy) select(index);
+      if (!busy) {
+        select(_retryIndex ?? index);
+      } else {
+        playing = _playOnReady = !_playOnReady;
+        if (!playing && audio != null) unawaited(audio!.pause());
+        notifyListeners();
+      }
       return;
     }
+    _endFade();
     control(playing ? audio!.pause : audio!.play);
   }
 
@@ -446,7 +461,74 @@ class _Player extends ChangeNotifier {
     }
   }
 
+  static const _fadeMs = 320;
+
+  // Never leave a previous fade running after another skip or a pause.
+  AudioPlayer? _tail;
+  AudioPlayer? _opening;
+  bool _playOnReady = false;
+
+  void _endFade() {
+    final old = _tail;
+    if (old == null) return;
+    _tail = null;
+    unawaited(old.dispose());
+    unawaited(audio!.setVolume(1));
+  }
+
+  Future<void> _handoff(
+    AudioPlayer old,
+    int ticket,
+    int oldIndex,
+    Prefetch? oldPrefetch,
+    DateTime? oldExpiry,
+    bool fade,
+  ) async {
+    final incoming = audio!;
+    bool current() => !disposed && ticket == generation && _tail == old;
+    try {
+      if (fade) {
+        // Equal-power envelopes avoid a dip in loudness at the midpoint.
+        final elapsed = Stopwatch()..start();
+        while (current()) {
+          final t = math.min(1.0, elapsed.elapsedMilliseconds / _fadeMs);
+          await Future.wait([
+            old.setVolume(math.cos(t * math.pi / 2)),
+            incoming.setVolume(math.sin(t * math.pi / 2)),
+          ]);
+          if (t >= 1) break;
+          await Future<void>.delayed(const Duration(milliseconds: 16));
+        }
+      }
+      if (!current()) return;
+      await old.pause();
+      if (!current()) return;
+      await old.setVolume(1);
+      if (!current()) return;
+      _tail = null;
+      final neighbours = {_upNext, (index - 1) % queue.length}..remove(index);
+      if (oldPrefetch != null &&
+          oldExpiry != null &&
+          neighbours.contains(oldIndex)) {
+        final back = _Standby(old)
+          ..prefetch = oldPrefetch
+          ..expires = oldExpiry;
+        _standby.remove(oldIndex)?.retire();
+        _standby[oldIndex] = back;
+        back.preparation = _rewind(oldIndex, back);
+      } else {
+        await old.dispose();
+      }
+    } catch (_) {
+      if (current()) _endFade();
+    }
+  }
+
   Future<void> select(int value) async {
+    _endFade();
+    final opening = _opening;
+    _opening = null;
+    if (opening != null) unawaited(opening.dispose());
     final previousIndex = index;
     final previousPrefetch = loaded ? _prefetch : null;
     final previousExpiry = _sourceExpiry;
@@ -454,12 +536,22 @@ class _Player extends ChangeNotifier {
     _stopPrefetch();
     _shuffleIndex = null;
     final ticket = ++generation;
-    index = value % queue.length;
+    bool current() => !disposed && ticket == generation;
+    final target = value % queue.length;
+    _pendingIndex = target;
+    _retryIndex = null;
     _seeking = false;
     _queuedSeek = null;
-    seconds = 0;
-    progress.value = 0;
+    void publishTrack() {
+      index = target;
+      _pendingIndex = null;
+      timelineGeneration++;
+      seconds = 0;
+      progress.value = 0;
+    }
+
     if (api == null) {
+      publishTrack();
       playing = true;
       notifyListeners();
       return;
@@ -467,79 +559,101 @@ class _Player extends ChangeNotifier {
     listened
       ..stop()
       ..reset();
-    loaded = playing = reported = false;
+    loaded = reported = false;
+    _playOnReady = playing = true;
     _failedPreparation.clear();
-    busy = false;
     busy = true;
     error = null;
     notifyListeners();
     try {
       if (subscriptions.isEmpty) connect();
-      final slot = _standby[index];
-      final id = tracks[index].id;
-      final pause = audio!.pause();
-      final authorization = slot == null ? null : api!.streamDetails(id);
-      if (authorization != null && slot != null) {
-        // Check access while the old player pauses and any in-flight
-        // preparation finishes. Never start a second load for a ready source.
+      final old = audio!;
+      final id = tracks[target].id;
+      final slot = _standby[target];
+      // Keep the current source audible while checking access and preparing
+      // the replacement. Only the most recent selection may take over.
+      if (slot != null) {
         await Future.wait<void>([
-          pause,
-          authorization.then<void>((_) {}),
+          api!.freshDirectStream(id).then<void>((_) {}),
           if (slot.preparing)
             slot.preparation.timeout(
-              const Duration(milliseconds: 800),
+              const Duration(milliseconds: 600),
               onTimeout: () {},
             ),
         ]);
-      } else {
-        await pause;
+        if (!current()) return;
       }
-      if (disposed || ticket != generation) return;
-      if (slot != null && slot.usable(duration)) {
-        _standby.remove(index);
+      final AudioPlayer incoming;
+      final Prefetch? prefetch;
+      if (slot != null && slot.usable(tracks[target].seconds ?? 900)) {
+        _standby.remove(target);
+        incoming = _opening = slot.engine;
+        prefetch = slot.prefetch;
+        _sourceExpiry = slot.expires;
+      } else {
+        _pruneStandby({});
+        if (!_externalPlayer && old.playing) {
+          incoming = _opening = createMusicPlayer();
+        } else {
+          incoming = old;
+          await old.pause();
+          if (!current()) return;
+        }
+        final details = _externalPlayer ? null : await api!.streamDetails(id);
+        if (!current()) return;
+        _sourceExpiry = details?.expires;
+        prefetch = await api!.loadStream(
+          id,
+          incoming.setUrl,
+          current,
+          preparedUrl: details?.url,
+        );
+      }
+      if (!current()) return;
+      final switching = incoming != old;
+      final fade =
+          switching &&
+          old.playing &&
+          old.processingState == ProcessingState.ready &&
+          _playOnReady;
+      if (switching) {
+        await incoming.setVolume(fade ? 0 : 1);
+        if (!current()) return;
         for (final sub in subscriptions) {
           unawaited(sub.cancel());
         }
         subscriptions.clear();
-        final old = audio!;
-        audio = slot.engine;
-        _prefetch = slot.prefetch;
-        _sourceExpiry = slot.expires;
+        _tail = old;
+        _opening = null;
+        audio = incoming;
         connect();
-        final neighbours = {_upNext, (index - 1) % queue.length};
-        _pruneStandby(neighbours);
-        if (previousPrefetch != null &&
-            previousExpiry != null &&
-            neighbours.contains(previousIndex)) {
-          final back = _Standby(old)
-            ..prefetch = previousPrefetch
-            ..expires = previousExpiry;
-          _standby[previousIndex] = back;
-          back.preparation = _rewind(previousIndex, back);
-        } else {
-          unawaited(old.dispose());
-        }
-      } else {
-        _pruneStandby({});
-        final details = _externalPlayer
-            ? null
-            : await (authorization ?? api!.streamDetails(id));
-        if (disposed || ticket != generation) return;
-        _sourceExpiry = details?.expires;
-        final prefetch = await api!.loadStream(
-          id,
-          audio!.setUrl,
-          () => !disposed && ticket == generation,
-          preparedUrl: details?.url,
-        );
-        if (disposed || ticket != generation) return;
-        _prefetch = prefetch;
       }
+      // Keep the previous metadata and timeline until the new source is
+      // prepared and playback is starting. Superseded skips never reach here.
+      if (_playOnReady) unawaited(control(incoming.play));
+      publishTrack();
+      if (switching) _pruneStandby({_upNext, (index - 1) % queue.length});
+      _prefetch = prefetch;
       loaded = true;
       busy = false;
+      playing = _playOnReady;
       notifyListeners();
-      await audio!.play();
+      if (switching) {
+        await _handoff(
+          old,
+          ticket,
+          previousIndex,
+          previousPrefetch,
+          previousExpiry,
+          fade,
+        );
+      }
     } catch (_) {
+      if (!current()) return;
+      final failed = _opening;
+      _opening = null;
+      if (failed != null) unawaited(failed.dispose());
+      unawaited(audio!.pause());
       fail(ticket);
     }
   }
@@ -552,14 +666,15 @@ class _Player extends ChangeNotifier {
     }
   }
 
-  void previous() => select(index - 1);
+  void previous() => select(_cursor - 1);
   void next() => select(_upNext);
 
   @override
   void dispose() {
     _stopPrefetch();
     disposed = true;
-    _loadingTimer?.cancel();
+    _tail?.dispose();
+    _opening?.dispose();
     _pruneStandby({});
     generation++;
     for (final sub in subscriptions) {
@@ -818,17 +933,6 @@ class _SongControl extends StatelessWidget {
   Widget build(BuildContext context) {
     final current = player.index == index;
     final playing = current && player.playing;
-    if (current && player.showLoading && !player.loaded) {
-      return const SizedBox.square(
-        dimension: 48,
-        child: Center(
-          child: SizedBox.square(
-            dimension: 20,
-            child: CircularProgressIndicator(strokeWidth: 2, color: _purple),
-          ),
-        ),
-      );
-    }
     return IconButton(
       tooltip: playing ? 'Pause' : 'Play',
       color: _purple,

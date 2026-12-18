@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart' show Listenable;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:just_audio/just_audio.dart';
@@ -581,12 +582,20 @@ class _PlayerBar extends StatelessWidget {
                             child: Row(
                               spacing: 10,
                               children: [
-                                _Art(art, 44, round: true),
+                                ClipOval(
+                                  child: SizedBox.square(
+                                    dimension: 44,
+                                    child: _PlayerArtwork(art),
+                                  ),
+                                ),
                                 Expanded(
-                                  child: _Labels(
-                                    title,
-                                    player.error ?? artist,
-                                    light: true,
+                                  child: _SongDetails(
+                                    player.index,
+                                    child: _Labels(
+                                      title,
+                                      player.error ?? artist,
+                                      light: true,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -599,20 +608,14 @@ class _PlayerBar extends StatelessWidget {
                           player.previous,
                           size: 27,
                         ),
-                        if (player.showLoading && !player.loaded)
-                          const SizedBox.square(
-                            dimension: 56,
-                            child: Center(child: _LoadingRing()),
-                          )
-                        else
-                          _Control(
-                            player.playing ? 'Pause' : 'Play',
-                            player.playing
-                                ? Icons.pause_circle_filled_rounded
-                                : Icons.play_circle_fill_rounded,
-                            player.togglePlaying,
-                            size: 40,
-                          ),
+                        _Control(
+                          player.playing ? 'Pause' : 'Play',
+                          player.playing
+                              ? Icons.pause_circle_filled_rounded
+                              : Icons.play_circle_fill_rounded,
+                          player.togglePlaying,
+                          size: 40,
+                        ),
                         _Control(
                           'Next',
                           Icons.skip_next_rounded,
@@ -622,16 +625,10 @@ class _PlayerBar extends StatelessWidget {
                       ],
                     ),
                   ),
-                  ValueListenableBuilder<double>(
-                    valueListenable: player.progress,
-                    builder: (_, position, _) => LinearProgressIndicator(
-                      value: player.showLoading
-                          ? null
-                          : position / player.duration,
-                      minHeight: 2,
-                      color: _white,
-                      backgroundColor: Colors.white24,
-                    ),
+                  _Timeline(
+                    player,
+                    mini: true,
+                    generation: player.timelineGeneration,
                   ),
                 ],
               );

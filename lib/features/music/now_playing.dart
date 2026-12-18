@@ -60,29 +60,32 @@ class _NowPlaying extends StatelessWidget {
                                 ),
                               ),
                               Expanded(
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: compact ? 25 : 30,
-                                        height: 1.25,
-                                        fontWeight: _bold,
+                                child: _SongDetails(
+                                  player.index,
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: compact ? 25 : 30,
+                                          height: 1.25,
+                                          fontWeight: _bold,
+                                        ),
                                       ),
-                                    ),
-                                    Text(
-                                      player.error ?? artist,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 14,
-                                        height: 1.5,
+                                      Text(
+                                        player.error ?? artist,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 14,
+                                          height: 1.5,
+                                        ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
                               ),
                               IconButton(
@@ -116,15 +119,11 @@ class _NowPlaying extends StatelessWidget {
                             child: Column(
                               children: [
                                 const Spacer(flex: 4),
-                                _Disc(
-                                  art,
-                                  diameter,
-                                  spinning: player.playing && !player.busy,
-                                ),
+                                _Disc(art, diameter, spinning: player.playing),
                                 const Spacer(flex: 3),
                                 _Timeline(
                                   player,
-                                  key: ValueKey(player.generation),
+                                  generation: player.timelineGeneration,
                                 ),
                                 const Spacer(flex: 4),
                                 Padding(
@@ -161,14 +160,11 @@ class _NowPlaying extends StatelessWidget {
                                           padding: EdgeInsets.zero,
                                         ),
                                         iconSize: compact ? 38 : 46,
-                                        icon:
-                                            player.showLoading && !player.loaded
-                                            ? const _LoadingRing()
-                                            : Icon(
-                                                player.playing
-                                                    ? Icons.pause
-                                                    : Icons.play_arrow_rounded,
-                                              ),
+                                        icon: Icon(
+                                          player.playing
+                                              ? Icons.pause
+                                              : Icons.play_arrow_rounded,
+                                        ),
                                       ),
                                       _Control(
                                         'Next',
@@ -297,7 +293,87 @@ class _SpinningCoverState extends State<_SpinningCover>
   Widget build(BuildContext context) => RotationTransition(
     key: const ValueKey('cover-rotation'),
     turns: turns,
-    child: RepaintBoundary(child: _cover(widget.art)),
+    child: RepaintBoundary(child: _PlayerArtwork(widget.art)),
+  );
+}
+
+// Keep the old cover visible while the next image is being decoded.
+class _PlayerArtwork extends StatefulWidget {
+  const _PlayerArtwork(this.art);
+  final String art;
+
+  @override
+  State<_PlayerArtwork> createState() => _PlayerArtworkState();
+}
+
+class _PlayerArtworkState extends State<_PlayerArtwork> {
+  late String _visible = widget.art;
+  String? _previous;
+
+  ImageProvider _image(String art) =>
+      art.startsWith('https://') || art.startsWith('http://')
+      ? CachedNetworkImageProvider(art, cacheManager: coverCache)
+      : AssetImage('assets/images/home/$art.jpg');
+
+  @override
+  void didUpdateWidget(_PlayerArtwork oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.art != oldWidget.art) unawaited(_prepare(widget.art));
+  }
+
+  Future<void> _prepare(String art) async {
+    if (_visible == art) return;
+    var failed = false;
+    await precacheImage(_image(art), context, onError: (_, _) => failed = true);
+    if (!mounted || widget.art != art) return;
+    setState(() {
+      _previous = _visible;
+      _visible = failed ? 'vinyl' : art;
+    });
+  }
+
+  Widget _picture(String art) => Image(
+    image: _image(art),
+    fit: BoxFit.cover,
+    excludeFromSemantics: true,
+    errorBuilder: (_, _, _) => _cover('vinyl'),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final previous = _previous;
+    if (previous == null || MediaQuery.disableAnimationsOf(context)) {
+      return _picture(_visible);
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _picture(previous),
+        TweenAnimationBuilder<double>(
+          key: ValueKey(_visible),
+          tween: Tween(begin: 0.0, end: 1.0),
+          duration: const Duration(milliseconds: 320),
+          curve: Curves.easeInOut,
+          onEnd: () => setState(() => _previous = null),
+          builder: (_, t, child) => Opacity(opacity: t, child: child),
+          child: _picture(_visible),
+        ),
+      ],
+    );
+  }
+}
+
+class _SongDetails extends StatelessWidget {
+  const _SongDetails(this.index, {required this.child});
+  final int index;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => AnimatedSwitcher(
+    duration: MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 120),
+    child: SizedBox(key: ValueKey(index), width: double.infinity, child: child),
   );
 }
 
@@ -325,88 +401,128 @@ class _Disc extends StatelessWidget {
 }
 
 class _Timeline extends StatefulWidget {
-  const _Timeline(this.player, {super.key});
+  const _Timeline(this.player, {this.mini = false, required this.generation});
+  final int generation;
+  final bool mini;
   final _Player player;
   @override
   State<_Timeline> createState() => _TimelineState();
 }
 
-class _TimelineState extends State<_Timeline> {
+class _TimelineState extends State<_Timeline>
+    with SingleTickerProviderStateMixin {
   double? _drag;
+  double _shownFraction = 0;
+  double _fromFraction = 0;
+  late final _reset = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 320),
+    value: 1,
+  );
+
+  @override
+  void didUpdateWidget(_Timeline oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.generation != widget.generation) {
+      _drag = null;
+      _fromFraction = _shownFraction;
+      _reset.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _reset.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final player = widget.player;
-    final enabled = player.api == null || player.loaded;
-    return ValueListenableBuilder<double>(
-      valueListenable: player.progress,
-      builder: (context, position, _) {
-        final value = _drag ?? position;
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 19),
-          child: Column(
-            children: [
-              SliderTheme(
-                data: SliderTheme.of(context).copyWith(
-                  trackHeight: 2,
-                  trackShape: const RectangularSliderTrackShape(),
-                  thumbShape: RoundSliderThumbShape(
-                    enabledThumbRadius: _drag == null ? 4 : 7,
-                    elevation: 0,
-                    pressedElevation: 0,
-                  ),
-                  overlayShape: const RoundSliderOverlayShape(
-                    overlayRadius: 14,
-                  ),
+    final canSeek = player.api == null || player.loaded;
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    return AnimatedBuilder(
+      animation: Listenable.merge([player.progress, _reset]),
+      builder: (context, _) {
+        final position = player.progress.value;
+        final t = reduced ? 1.0 : Curves.easeOutCubic.transform(_reset.value);
+        final value =
+            _drag ?? (_fromFraction * player.duration * (1 - t) + position * t);
+        _shownFraction = value / player.duration;
+        final mini = widget.mini;
+        final dragging = _drag != null;
+        final bar = SizedBox(
+          // Constrain the slider itself so the space above and below the
+          // visible track accepts touches too.
+          height: mini ? 48 : 56,
+          // Block premature seeks without triggering Slider's disabled styling.
+          child: IgnorePointer(
+            ignoring: !canSeek,
+            child: SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: mini ? 4 : 5,
+                trackShape: const RectangularSliderTrackShape(),
+                thumbShape: RoundSliderThumbShape(
+                  enabledThumbRadius: dragging ? 11 : (mini ? 6 : 8),
+                  elevation: 0,
+                  pressedElevation: 0,
                 ),
-                child: Slider(
-                  padding: EdgeInsets.zero,
-                  activeColor: _white,
-                  inactiveColor: Colors.white54,
-                  value: value,
-                  max: player.duration.toDouble(),
-                  onChanged: enabled ? (v) => setState(() => _drag = v) : null,
-                  onChangeEnd: (v) {
-                    setState(() => _drag = null);
-                    player.seek(v);
-                  },
-                  semanticFormatterCallback: (v) => _time(v.round()),
-                ),
+                overlayColor: Colors.transparent,
               ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  for (final time in [value.floor(), player.duration])
-                    Text(
-                      _time(time),
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: _white,
-                        height: 1.3,
-                      ),
-                    ),
-                ],
+              child: Slider(
+                padding: EdgeInsets.zero,
+                allowedInteraction: SliderInteraction.tapAndSlide,
+                activeColor: _white,
+                inactiveColor: _white,
+                thumbColor: _white,
+                overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+                value: value,
+                max: player.duration.toDouble(),
+                onChanged: (v) {
+                  if (!canSeek) return;
+                  _reset.value = 1;
+                  setState(() => _drag = v);
+                },
+                onChangeEnd: (v) {
+                  setState(() => _drag = null);
+                  if (canSeek) player.seek(v);
+                },
+                semanticFormatterCallback: (v) => _time(v.round()),
               ),
-            ],
+            ),
           ),
+        );
+        Widget time(int seconds) => Text(
+          _time(seconds),
+          style: const TextStyle(fontSize: 12, color: _white, height: 1.3),
+        );
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: mini
+              ? Row(
+                  spacing: 16,
+                  children: [
+                    time((_drag ?? position).floor()),
+                    Expanded(child: bar),
+                    time(player.duration),
+                  ],
+                )
+              : Column(
+                  children: [
+                    bar,
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        time((_drag ?? position).floor()),
+                        time(player.duration),
+                      ],
+                    ),
+                  ],
+                ),
         );
       },
     );
   }
-}
-
-class _LoadingRing extends StatelessWidget {
-  const _LoadingRing();
-
-  @override
-  Widget build(BuildContext context) => const SizedBox.square(
-    dimension: 24,
-    child: CircularProgressIndicator(
-      semanticsLabel: 'Loading audio',
-      color: _white,
-      strokeWidth: 2,
-    ),
-  );
 }
 
 class _Control extends StatelessWidget {
