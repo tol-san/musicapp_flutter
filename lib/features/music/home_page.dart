@@ -625,15 +625,11 @@ class _PlayerBar extends StatelessWidget {
                       ],
                     ),
                   ),
-                  _Timeline(
-                    player,
-                    mini: true,
-                    generation: player.timelineGeneration,
-                  ),
                 ],
               );
             },
           ),
+          const Divider(height: 1, thickness: 1, color: Colors.white24),
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Row(
