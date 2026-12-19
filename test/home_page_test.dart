@@ -1,8 +1,32 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musicapp_flutter/features/music/home_page.dart';
 
 void main() {
+  testWidgets('Player background extends behind Android navigation', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    t.view.padding = const FakeViewPadding(bottom: 48);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(const MaterialApp(home: HomePage()));
+    final bar = find
+        .ancestor(
+          of: find.byIcon(Icons.skip_next_rounded),
+          matching: find.byType(AnnotatedRegion<SystemUiOverlayStyle>),
+        )
+        .first;
+    final style = t.widget<AnnotatedRegion<SystemUiOverlayStyle>>(bar).value;
+    expect(style.systemNavigationBarColor, Colors.transparent);
+    expect(style.systemNavigationBarContrastEnforced, isFalse);
+    expect(style.systemNavigationBarIconBrightness, Brightness.light);
+    expect(t.getBottomLeft(bar).dy, 844);
+    expect(
+      t.getBottomLeft(find.text('Playlist').last).dy,
+      lessThanOrEqualTo(796),
+    );
+  });
+
   for (final size in [const Size(320, 568), const Size(390, 844)]) {
     testWidgets('Home shelves and fixed player at $size', (tester) async {
       await tester.binding.setSurfaceSize(size);

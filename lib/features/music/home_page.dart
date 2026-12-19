@@ -11,6 +11,7 @@ import 'package:just_audio/just_audio.dart';
 
 import '../../core/storage/cover_cache.dart';
 import 'music_api.dart';
+import 'player_title.dart';
 part 'now_playing.dart';
 part 'listener.dart';
 part 'music_service.dart';
@@ -124,7 +125,15 @@ class _HomePageState extends State<HomePage> {
     child: Scaffold(
       backgroundColor: const Color(0xfff6fbfe),
       bottomNavigationBar: player != null && player!.queue.isNotEmpty
-          ? _PlayerBar(player!)
+          ? AnnotatedRegion<SystemUiOverlayStyle>(
+              value: const SystemUiOverlayStyle(
+                systemNavigationBarColor: Colors.transparent,
+                systemNavigationBarDividerColor: Colors.transparent,
+                systemNavigationBarIconBrightness: Brightness.light,
+                systemNavigationBarContrastEnforced: false,
+              ),
+              child: _PlayerBar(player!),
+            )
           : null,
       body: SafeArea(
         bottom: false,

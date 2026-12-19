@@ -47,15 +47,15 @@ class _NowPlaying extends StatelessWidget {
                       SizedBox(
                         height: header,
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
                           child: Row(
                             children: [
                               IconButton(
                                 tooltip: 'Back',
                                 onPressed: () => Navigator.pop(context),
                                 icon: const Icon(
-                                  Icons.arrow_back_ios_new_rounded,
-                                  size: 26,
+                                  Icons.arrow_back_rounded,
+                                  size: 24,
                                   color: _ink,
                                 ),
                               ),
@@ -65,16 +65,7 @@ class _NowPlaying extends StatelessWidget {
                                   child: Column(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Text(
-                                        title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: compact ? 25 : 30,
-                                          height: 1.25,
-                                          fontWeight: _bold,
-                                        ),
-                                      ),
+                                      PlayerTitle(title, compact: compact),
                                       Text(
                                         player.error ?? artist,
                                         maxLines: 1,
