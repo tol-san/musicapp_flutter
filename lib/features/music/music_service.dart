@@ -73,9 +73,9 @@ class MusicService extends media.BaseAudioHandler {
         ],
         androidCompactActionIndices: const [0, 1, 2],
         systemActions: const {media.MediaAction.seek},
-        processingState: player.busy
-            ? media.AudioProcessingState.buffering
-            : media.AudioProcessingState.ready,
+        // Keep play/pause visible while Android waits for a seek or skip.
+        processingState: media.AudioProcessingState.ready,
+        speed: player.busy ? 0.0 : 1.0,
         playing: player.playing,
         updatePosition: Duration(
           milliseconds: (player.progress.value * 1000).round(),

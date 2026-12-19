@@ -94,7 +94,12 @@ void main() {
         expect(service.mediaItem.value?.title, 'Song 0');
         expect(service.mediaItem.value?.artist, 'Artist');
         expect(service.playbackState.value.playing, isTrue);
-        await service.skipToNext();
+        final skip = service.skipToNext();
+        expect(
+          service.playbackState.value.processingState,
+          media.AudioProcessingState.ready,
+        );
+        await skip;
         await t.pump();
         expect(service.mediaItem.value?.title, 'Song 1');
         await service.skipToPrevious();
@@ -109,6 +114,18 @@ void main() {
         );
         await service.seek(const Duration(seconds: 45));
         expect(service.playbackState.value.updatePosition.inSeconds, 45);
+        engine.state.add(PlayerState(false, ProcessingState.buffering));
+        await t.pump();
+        await service.seek(const Duration(seconds: 12));
+        expect(
+          service.playbackState.value.processingState,
+          media.AudioProcessingState.ready,
+        );
+        expect(service.playbackState.value.updatePosition.inSeconds, 12);
+        expect(service.playbackState.value.speed, 0.0);
+        engine.state.add(PlayerState(false, ProcessingState.ready));
+        await t.pump();
+        expect(service.playbackState.value.speed, 1.0);
         if (!paused) {
           await service.play();
           await t.pump();
