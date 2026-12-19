@@ -3,9 +3,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'core/config/env.dart';
 import 'core/router/router.dart';
-// main.dart
+import 'features/music/home_page.dart' show initializeMusicService;
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await initializeMusicService();
   await GoogleSignIn.instance.initialize(
     serverClientId: Env.googleServerClientId,
   );

@@ -455,6 +455,7 @@ class _Player extends ChangeNotifier {
     } finally {
       if (ticket == generation && !disposed) {
         _seeking = false;
+        musicService?._sync(this);
         _watchIOSBuffer();
         _updatePrefetch();
       }
@@ -556,6 +557,7 @@ class _Player extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    musicService?._attach(this);
     listened
       ..stop()
       ..reset();
@@ -669,19 +671,36 @@ class _Player extends ChangeNotifier {
   void previous() => select(_cursor - 1);
   void next() => select(_upNext);
 
-  @override
-  void dispose() {
+  void stopPlayback() {
+    musicService?._detach(this);
+    generation++;
+    listened.stop();
     _stopPrefetch();
-    disposed = true;
     _tail?.dispose();
     _opening?.dispose();
     _pruneStandby({});
-    generation++;
+    _tail = _opening = null;
     for (final sub in subscriptions) {
       sub.cancel();
     }
-    progress.dispose();
+    subscriptions.clear();
     audio?.dispose();
+    audio = null;
+    _pendingIndex = _retryIndex = null;
+    _queuedSeek = null;
+    loaded = playing = busy = _playOnReady = _seeking = false;
+    seconds = 0;
+    if (!disposed) {
+      progress.value = 0;
+      notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    disposed = true;
+    stopPlayback();
+    progress.dispose();
     super.dispose();
   }
 }

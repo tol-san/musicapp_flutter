@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:audio_service/audio_service.dart' as media;
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/foundation.dart' show Listenable;
+import 'package:flutter/foundation.dart'
+    show Listenable, defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:just_audio/just_audio.dart';
@@ -11,6 +13,7 @@ import '../../core/storage/cover_cache.dart';
 import 'music_api.dart';
 part 'now_playing.dart';
 part 'listener.dart';
+part 'music_service.dart';
 
 const _ink = Color(0xff102838);
 const _purple = Color(0xff57058e);

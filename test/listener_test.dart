@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:audio_service/audio_service.dart' as media;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:just_audio/just_audio.dart';
@@ -72,6 +73,60 @@ class Engine extends Fake implements AudioPlayer {
 }
 
 void main() {
+  for (final paused in [false, true]) {
+    testWidgets(
+      'Media controls and task removal while ${paused ? "paused" : "playing"}',
+      (t) async {
+        await t.binding.setSurfaceSize(const Size(375, 812));
+        addTearDown(() => t.binding.setSurfaceSize(null));
+        final service = musicService = MusicService();
+        addTearDown(() => musicService = null);
+        final engine = Engine();
+        await t.pumpWidget(
+          MaterialApp(
+            home: HomePage(api: Catalog(), audio: engine),
+          ),
+        );
+        await t.pumpAndSettle();
+        expect(service.mediaItem.value, isNull);
+        await t.tap(find.byTooltip('Play').first);
+        await t.pump();
+        expect(service.mediaItem.value?.title, 'Song 0');
+        expect(service.mediaItem.value?.artist, 'Artist');
+        expect(service.playbackState.value.playing, isTrue);
+        await service.skipToNext();
+        await t.pump();
+        expect(service.mediaItem.value?.title, 'Song 1');
+        await service.skipToPrevious();
+        await t.pump();
+        await service.pause();
+        await t.pump();
+        expect(service.mediaItem.value?.title, 'Song 0');
+        expect(service.playbackState.value.playing, isFalse);
+        expect(
+          service.playbackState.value.processingState,
+          media.AudioProcessingState.ready,
+        );
+        await service.seek(const Duration(seconds: 45));
+        expect(service.playbackState.value.updatePosition.inSeconds, 45);
+        if (!paused) {
+          await service.play();
+          await t.pump();
+          expect(service.playbackState.value.playing, isTrue);
+        }
+        await service.onTaskRemoved();
+        await t.pump();
+        expect(engine.state.isClosed, isTrue);
+        expect(service.mediaItem.value, isNull);
+        expect(
+          service.playbackState.value.processingState,
+          media.AudioProcessingState.idle,
+        );
+        expect(service.playbackState.value.playing, isFalse);
+      },
+    );
+  }
+
   testWidgets(
     'Live catalog uses signed HLS and shares queue, position and playback',
     (t) async {
