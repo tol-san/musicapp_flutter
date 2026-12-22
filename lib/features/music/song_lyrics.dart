@@ -26,12 +26,15 @@ class SongLyrics {
     return SongLyrics(text, cues);
   }
 
-  // Last line that has started, including when seeking backwards.
-  int lineAt(int positionMs) {
+  int displayLineAt(double seconds) =>
+      lineAt((seconds * 1000).round(), leadMs: 250);
+  int lineAt(int positionMs, {int leadMs = 0}) {
+    // Start the visual transition early, but keep explicit end times intact.
+    final startCutoff = positionMs + leadMs;
     var lo = 0, hi = lines.length;
     while (lo < hi) {
       final mid = (lo + hi) ~/ 2;
-      if (lines[mid].startMs <= positionMs) {
+      if (lines[mid].startMs <= startCutoff) {
         lo = mid + 1;
       } else {
         hi = mid;

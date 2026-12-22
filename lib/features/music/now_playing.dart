@@ -204,11 +204,12 @@ class _PlayerFront extends StatelessWidget {
                 child: ValueListenableBuilder(
                   valueListenable: player.progress,
                   builder: (_, pos, _) {
-                    final line = lyrics!.lineAt((pos * 1000).round());
+                    final line = lyrics!.displayLineAt(pos);
                     return InkWell(
                       onTap: showLyrics,
                       child: _PlayerTextSwitcher(
                         line,
+                        duration: const Duration(milliseconds: 240),
                         child: Text(
                           line < 0 ? '♪' : lyrics!.lines[line].text,
                           maxLines: 1,
@@ -537,7 +538,12 @@ class _PlayerArtworkState extends State<_PlayerArtwork> {
 }
 
 class _PlayerTextSwitcher extends StatelessWidget {
-  const _PlayerTextSwitcher(this.index, {required this.child});
+  const _PlayerTextSwitcher(
+    this.index, {
+    required this.child,
+    this.duration = const Duration(milliseconds: 120),
+  });
+  final Duration duration;
   final int index;
   final Widget child;
 
@@ -545,7 +551,7 @@ class _PlayerTextSwitcher extends StatelessWidget {
   Widget build(BuildContext context) => AnimatedSwitcher(
     duration: MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
-        : const Duration(milliseconds: 120),
+        : duration,
     child: SizedBox(key: ValueKey(index), width: double.infinity, child: child),
   );
 }

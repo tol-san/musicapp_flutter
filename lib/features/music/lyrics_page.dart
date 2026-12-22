@@ -705,6 +705,9 @@ class _TimedLyrics extends StatefulWidget {
 }
 
 class _TimedLyricsState extends State<_TimedLyrics> {
+  static const _transition = Duration(milliseconds: 340);
+  static const _curve = Curves.easeInOut;
+
   final scroll = ScrollController(keepScrollOffset: false);
   late final keys = List.generate(
     widget.lyrics.lines.length,
@@ -722,8 +725,7 @@ class _TimedLyricsState extends State<_TimedLyrics> {
     reveal(animate: false);
   }
 
-  int get current =>
-      widget.lyrics.lineAt((widget.player.progress.value * 1000).round());
+  int get current => widget.lyrics.displayLineAt(widget.player.progress.value);
 
   void sync() {
     final next = current;
@@ -742,9 +744,9 @@ class _TimedLyricsState extends State<_TimedLyrics> {
         target,
         alignment: .48,
         duration: animate && !MediaQuery.disableAnimationsOf(context)
-            ? const Duration(milliseconds: 260)
+            ? _transition
             : Duration.zero,
-        curve: Curves.easeOutCubic,
+        curve: _curve,
       );
     });
   }
@@ -777,7 +779,7 @@ class _TimedLyricsState extends State<_TimedLyrics> {
     final preview = widget.preview;
     final duration = MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
-        : const Duration(milliseconds: 260);
+        : _transition;
     return LayoutBuilder(
       builder: (context, box) {
         final view = SingleChildScrollView(
@@ -797,17 +799,16 @@ class _TimedLyricsState extends State<_TimedLyrics> {
                   key: keys[i],
                   selected: active == i,
                   child: Padding(
-                    padding: EdgeInsets.symmetric(
-                      vertical: i == active ? 14 : 5,
-                    ),
+                    // Keep line positions stable while the highlight moves.
+                    padding: const EdgeInsets.symmetric(vertical: 8),
                     child: AnimatedScale(
                       alignment: Alignment.centerLeft,
                       scale: i == active ? 1 : .78,
                       duration: duration,
-                      curve: Curves.easeOutCubic,
+                      curve: _curve,
                       child: AnimatedDefaultTextStyle(
                         duration: duration,
-                        curve: Curves.easeOutCubic,
+                        curve: _curve,
                         style: _words.copyWith(
                           fontSize: preview ? 26 : 28,
                           height: 1.3,
