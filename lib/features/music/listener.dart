@@ -706,10 +706,21 @@ class _Player extends ChangeNotifier {
 }
 
 void _open(BuildContext context, _Player player) {
+  final instant = MediaQuery.disableAnimationsOf(context);
   Navigator.of(context).push(
-    MaterialPageRoute<void>(
+    PageRouteBuilder<void>(
       fullscreenDialog: true,
-      builder: (_) => _NowPlaying(player),
+      transitionDuration: instant
+          ? Duration.zero
+          : const Duration(milliseconds: 360),
+      reverseTransitionDuration: instant
+          ? Duration.zero
+          : const Duration(milliseconds: 300),
+      pageBuilder: (_, _, _) => _NowPlaying(player),
+      transitionsBuilder: (_, animation, _, child) => FadeTransition(
+        opacity: animation.drive(CurveTween(curve: Curves.easeInOut)),
+        child: child,
+      ),
     ),
   );
 }

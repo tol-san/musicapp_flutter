@@ -41,7 +41,7 @@ class _NowPlaying extends StatelessWidget {
               child: ListenableBuilder(
                 listenable: player,
                 builder: (context, _) {
-                  final (art, title, artist) = player.track;
+                  final (_, title, artist) = player.track;
                   return Column(
                     children: [
                       SizedBox(
@@ -110,7 +110,7 @@ class _NowPlaying extends StatelessWidget {
                             child: Column(
                               children: [
                                 const Spacer(flex: 4),
-                                _Disc(art, diameter, spinning: player.playing),
+                                _SpinningCover(player, diameter),
                                 const Spacer(flex: 3),
                                 _Timeline(
                                   player,
@@ -234,10 +234,29 @@ class _NowPlaying extends StatelessWidget {
   );
 }
 
+class _CoverHero extends StatelessWidget {
+  const _CoverHero({required this.player, required this.child, this.shuttle});
+
+  final _Player player;
+  final Widget child;
+  final HeroFlightShuttleBuilder? shuttle;
+
+  @override
+  Widget build(BuildContext context) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    return Hero(
+      tag: player,
+      createRectTween: (begin, end) => RectTween(begin: begin, end: end),
+      flightShuttleBuilder: shuttle,
+      child: child,
+    );
+  }
+}
+
 class _SpinningCover extends StatefulWidget {
-  const _SpinningCover(this.art, this.spinning);
-  final String art;
-  final bool spinning;
+  const _SpinningCover(this.player, this.diameter);
+  final _Player player;
+  final double diameter;
 
   @override
   State<_SpinningCover> createState() => _SpinningCoverState();
@@ -265,7 +284,7 @@ class _SpinningCoverState extends State<_SpinningCover>
   }
 
   void syncRotation() {
-    final rotate = widget.spinning && !reducedMotion;
+    final rotate = widget.player.playing && !reducedMotion;
     if (rotate == turns.isAnimating) return;
     if (rotate) {
       turns.repeat();
@@ -280,11 +299,34 @@ class _SpinningCoverState extends State<_SpinningCover>
     super.dispose();
   }
 
+  Widget _shuttle(
+    BuildContext context,
+    Animation<double> progress,
+    HeroFlightDirection direction,
+    BuildContext from,
+    BuildContext to,
+  ) {
+    final player = widget.player;
+    final diameter = widget.diameter;
+    // On the return flight progress runs from one to zero.
+    final rotation = direction == HeroFlightDirection.push
+        ? turns.view
+        : progress.drive(
+            Tween<double>(begin: 0, end: turns.value - turns.value.round()),
+          );
+    return FittedBox(
+      child: ListenableBuilder(
+        listenable: player,
+        builder: (_, _) => _Disc(player.track.$1, diameter, rotation),
+      ),
+    );
+  }
+
   @override
-  Widget build(BuildContext context) => RotationTransition(
-    key: const ValueKey('cover-rotation'),
-    turns: turns,
-    child: RepaintBoundary(child: _PlayerArtwork(widget.art)),
+  Widget build(BuildContext context) => _CoverHero(
+    player: widget.player,
+    shuttle: _shuttle,
+    child: _Disc(widget.player.track.$1, widget.diameter, turns.view),
   );
 }
 
@@ -325,6 +367,9 @@ class _PlayerArtworkState extends State<_PlayerArtwork> {
 
   Widget _picture(String art) => Image(
     image: _image(art),
+    // Keep the disc opaque while the cover loads in the overlay.
+    frameBuilder: (_, child, frame, _) =>
+        frame == null && art != 'vinyl' ? _cover('vinyl') : child,
     fit: BoxFit.cover,
     excludeFromSemantics: true,
     errorBuilder: (_, _, _) => _cover('vinyl'),
@@ -369,8 +414,8 @@ class _SongDetails extends StatelessWidget {
 }
 
 class _Disc extends StatelessWidget {
-  const _Disc(this.art, this.size, {required this.spinning});
-  final bool spinning;
+  const _Disc(this.art, this.size, this.turns);
+  final Animation<double> turns;
   final String art;
   final double size;
   @override
@@ -387,7 +432,13 @@ class _Disc extends StatelessWidget {
         ),
       ],
     ),
-    child: ClipOval(child: _SpinningCover(art, spinning)),
+    child: ClipOval(
+      child: RotationTransition(
+        key: const ValueKey('cover-rotation'),
+        turns: turns,
+        child: RepaintBoundary(child: _PlayerArtwork(art)),
+      ),
+    ),
   );
 }
 

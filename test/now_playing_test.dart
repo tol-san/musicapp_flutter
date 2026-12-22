@@ -3,6 +3,31 @@ import 'package:material_ui/material_ui.dart';
 import 'package:musicapp_flutter/features/music/home_page.dart';
 
 void main() {
+  testWidgets('Player expands the mini cover and fades in', (t) async {
+    await t.pumpWidget(const MaterialApp(home: HomePage()));
+    await t.tap(find.text('Monster').last);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 100));
+    final back = find.byTooltip('Back');
+    final route = ModalRoute.of(t.element(back));
+    expect(route, isA<PageRouteBuilder<void>>());
+    final page = route as PageRouteBuilder<void>;
+    expect(page.transitionDuration, const Duration(milliseconds: 360));
+    expect(page.reverseTransitionDuration, const Duration(milliseconds: 300));
+    expect(find.byType(Hero), findsNWidgets(2));
+    expect(
+      find.ancestor(of: back, matching: find.byType(FadeTransition)),
+      findsWidgets,
+    );
+    await t.pump(const Duration(milliseconds: 600));
+    await t.tap(back);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 600));
+    await t.pump();
+    expect(back, findsNothing);
+    expect(find.text('Monster').last.hitTestable(), findsOneWidget);
+  });
+
   for (final size in [
     const Size(320, 568),
     const Size(375, 812),

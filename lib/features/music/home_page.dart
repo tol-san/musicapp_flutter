@@ -594,10 +594,11 @@ class _PlayerBar extends StatelessWidget {
                             child: Row(
                               spacing: 10,
                               children: [
-                                ClipOval(
+                                _CoverHero(
+                                  player: player,
                                   child: SizedBox.square(
                                     dimension: 44,
-                                    child: _PlayerArtwork(art),
+                                    child: ClipOval(child: _PlayerArtwork(art)),
                                   ),
                                 ),
                                 Expanded(
