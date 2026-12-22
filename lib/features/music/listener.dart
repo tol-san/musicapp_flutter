@@ -193,6 +193,88 @@ class _Player extends ChangeNotifier {
 
   late _SearchSession librarySession = _SearchSession();
 
+  final _liking = <int>{};
+  List<int> merge(List<Track> songs, {bool update = false}) {
+    final ids = {for (final (i, t) in tracks.indexed) t.id: i};
+    final positions = <int>[];
+    for (final song in songs) {
+      final i = ids.putIfAbsent(song.id, () => _registerTrack(song));
+      if (update) {
+        tracks[i] = song;
+        queue[i] = _entry(song);
+        if (!_liking.contains(i)) {
+          if (song.liked) {
+            favorites.add(i);
+          } else {
+            favorites.remove(i);
+          }
+        }
+      }
+      positions.add(i);
+    }
+    return positions;
+  }
+
+  Duration? _resume;
+  int _savedSecond = -1;
+  bool _writing = false;
+  Json? _nextSave;
+  Future<void> restorePlayback() async {
+    if (api == null || generation != 0 || disposed) return;
+    try {
+      final data = await api!.playback();
+      if (data == null || disposed || generation != 0 || busy || playing) {
+        return;
+      }
+      final song = Track(data['track']);
+      if (data['track_id'] != song.id) return;
+      final ms = (data['position_ms'] as int).clamp(
+        0,
+        (song.seconds ?? 0) * 1000,
+      );
+      index = merge([song]).single;
+      _resume = Duration(milliseconds: ms);
+      seconds = ms ~/ 1000;
+      progress.value = ms / 1000;
+      repeat = data['repeat_mode'] == 'one';
+      if (data['shuffle_enabled'] == true && !shuffle) toggleShuffle();
+      notifyListeners();
+    } catch (error) {
+      debugPrint('Playback restore unavailable (${error.runtimeType})');
+    }
+  }
+
+  Future<void> flushPlays() async {
+    try {
+      await api?.retryPlays();
+    } catch (_) {}
+  }
+
+  Future<void> checkpoint() async {
+    if (disposed || !loaded || api == null || tracks.isEmpty) return;
+    _nextSave = {
+      'track_id': tracks[index].id,
+      'position_ms': (progress.value * 1000).round().clamp(0, duration * 1000),
+      'shuffle_enabled': shuffle,
+      'repeat_mode': repeat ? 'one' : 'off',
+    };
+    if (_writing) return;
+    _writing = true;
+    try {
+      while (_nextSave != null && !disposed) {
+        final data = _nextSave!;
+        _nextSave = null;
+        try {
+          await api!.savePlayback(data);
+        } catch (error) {
+          debugPrint('Playback save failed (${error.runtimeType})');
+        }
+      }
+    } finally {
+      _writing = false;
+    }
+  }
+
   int _registerTrack(Track song) {
     final i = tracks.length;
     tracks.add(song);
@@ -381,6 +463,7 @@ class _Player extends ChangeNotifier {
 
   Future<void> toggleLike() async {
     final i = index;
+    if (api != null && !_liking.add(i)) return;
     if (!favorites.remove(i)) favorites.add(i);
     final desired = favorites.contains(i);
     notifyListeners();
@@ -395,14 +478,18 @@ class _Player extends ChangeNotifier {
         favorites.add(i);
       }
       notifyListeners();
+    } finally {
+      _liking.remove(i);
     }
   }
 
   void fail(int ticket) {
     if (disposed || generation != ticket) return;
     _endFade();
-    if (usesIOSPlayer && loaded && _prefetch != null) {
-      unawaited(_recoverIOS());
+    if (loaded &&
+        ((usesIOSPlayer && _prefetch != null) ||
+            _sourceExpiry?.isBefore(DateTime.now()) == true)) {
+      unawaited(_recoverSource());
       return;
     }
     listened.stop();
@@ -416,10 +503,11 @@ class _Player extends ChangeNotifier {
 
   // A cached HLS item may fail after opening, including after a long pause
   // that outlives its signed URL. Recover once without restarting the song.
-  Future<void> _recoverIOS() async {
+  Future<void> _recoverSource({bool resume = false}) async {
     final ticket = ++generation;
-    _playOnReady = playing;
+    _playOnReady = resume || playing;
     final target = Duration(milliseconds: (progress.value * 1000).round());
+    _sourceExpiry = null;
     final engine = audio!;
     _stopPrefetch(); // Direct playback cannot re-enter this recovery path.
     listened.stop();
@@ -431,12 +519,14 @@ class _Player extends ChangeNotifier {
     try {
       await engine.pause();
       if (disposed || ticket != generation) return;
-      final url = await api!.freshDirectStream(tracks[index].id);
+      final details = await api!.directDetails(tracks[index].id);
+      final url = details.url;
       if (disposed || ticket != generation) return;
       await engine
           .setUrl(url, initialPosition: target)
           .timeout(const Duration(seconds: 25));
       if (disposed || ticket != generation) return;
+      _sourceExpiry = details.expires;
       loaded = true;
       busy = false;
       notifyListeners();
@@ -466,6 +556,7 @@ class _Player extends ChangeNotifier {
           }
           return;
         }
+        if (playing && !state.playing) unawaited(checkpoint());
         playing = state.playing;
         busy = state.processingState == ProcessingState.buffering;
         _watchIOSBuffer();
@@ -490,12 +581,19 @@ class _Player extends ChangeNotifier {
           reported = true;
           unawaited(
             api!
-                .reportPlay(tracks[index].id, listened.elapsed.inSeconds)
+                .submitPlay(tracks[index].id, listened.elapsed.inSeconds)
                 .catchError((Object _) {}),
           );
         }
         if (value != seconds) {
           seconds = value;
+          if (playing &&
+              value > 0 &&
+              value % 30 == 0 &&
+              _savedSecond != value) {
+            _savedSecond = value;
+            unawaited(checkpoint());
+          }
           _updatePrefetch();
         }
         // Start the normal handoff just before the native end event, only
@@ -539,6 +637,14 @@ class _Player extends ChangeNotifier {
       return;
     }
     _endFade();
+    if (!playing &&
+        _sourceExpiry?.isBefore(
+              DateTime.now().add(const Duration(seconds: 15)),
+            ) ==
+            true) {
+      unawaited(_recoverSource(resume: true));
+      return;
+    }
     control(playing ? audio!.pause : audio!.play);
   }
 
@@ -660,6 +766,9 @@ class _Player extends ChangeNotifier {
     final opening = _opening;
     _opening = null;
     if (opening != null) unawaited(opening.dispose());
+    final resume = value == index ? _resume : null;
+    _resume = null;
+    _savedSecond = -1;
     final previousIndex = index;
     final previousPrefetch = loaded ? _prefetch : null;
     final previousExpiry = _sourceExpiry;
@@ -676,8 +785,8 @@ class _Player extends ChangeNotifier {
       index = target;
       _pendingIndex = null;
       timelineGeneration++;
-      seconds = 0;
-      progress.value = 0;
+      seconds = resume?.inSeconds ?? 0;
+      progress.value = (resume?.inMilliseconds ?? 0) / 1000;
     }
 
     if (api == null) {
@@ -730,14 +839,14 @@ class _Player extends ChangeNotifier {
           await old.pause();
           if (!current()) return;
         }
-        final details = _externalPlayer ? null : await api!.streamDetails(id);
+        final details = await api!.streamDetails(id);
         if (!current()) return;
-        _sourceExpiry = details?.expires;
+        _sourceExpiry = details.expires;
         prefetch = await api!.loadStream(
           id,
-          incoming.setUrl,
+          (url) => incoming.setUrl(url, initialPosition: resume),
           current,
-          preparedUrl: details?.url,
+          preparedUrl: details.url,
         );
       }
       if (!current()) return;
@@ -791,7 +900,7 @@ class _Player extends ChangeNotifier {
   }
 
   void playOrPause(int i) {
-    if (_albumOrder?.contains(i) == false) leaveAlbum();
+    if (_order?.contains(i) == false) leaveAlbum();
     if (i == index) {
       togglePlaying();
     } else {
@@ -894,7 +1003,16 @@ class _LibraryShelf extends StatelessWidget {
 }
 
 class _Library extends StatelessWidget {
-  const _Library(this.player, this.sections, this.albums, this.session);
+  const _Library(
+    this.player,
+    this.sections,
+    this.albums,
+    this.session,
+    this.catalog,
+    this.loadAlbums,
+  );
+  final List<int> catalog;
+  final VoidCallback loadAlbums;
   final _SearchSession session;
   final List<Release> albums;
   final Map<String, List<int>> sections;
@@ -922,7 +1040,7 @@ class _Library extends StatelessWidget {
       ], (i) => play(ids[i])),
     );
     final recent = indices('recently_played');
-    final (art, title, artist) = player.queue.first;
+    final (art, title, artist) = player.queue[catalog.first];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -936,7 +1054,7 @@ class _Library extends StatelessWidget {
               borderRadius: BorderRadius.circular(12),
               clipBehavior: Clip.antiAlias,
               child: InkWell(
-                onTap: () => play(0),
+                onTap: () => play(catalog.first),
                 child: SizedBox(
                   height: 144,
                   child: Row(
@@ -995,62 +1113,51 @@ class _Library extends StatelessWidget {
         if (albums.isNotEmpty)
           _Section(
             'Albums',
-            _LibraryShelf(
-              [
-                for (final album in albums)
-                  (
-                    album.cover?.isNotEmpty == true ? album.cover! : 'vinyl',
-                    album.title,
-                    album.artist ?? 'Album',
-                  ),
-              ],
-              (i) => openAlbum(albums[i]),
-              artBuilder: (i, art) {
-                final album = albums[i];
-                final preview = player.api!.albumPreviews.value[album.id];
-                if (preview == null) return _Art(art, 122);
-                return ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Image.memory(
-                    preview.bytes,
-                    width: 122,
-                    height: 122,
-                    fit: BoxFit.cover,
-                    cacheWidth: 384,
-                    excludeFromSemantics: true,
-                    errorBuilder: (_, _, _) => _Art(preview.url, 122),
-                  ),
-                );
+            NotificationListener<ScrollUpdateNotification>(
+              onNotification: (event) {
+                if (event.metrics.axis == Axis.horizontal &&
+                    event.metrics.extentAfter < 300) {
+                  loadAlbums();
+                }
+                return false;
               },
+              child: _LibraryShelf(
+                [
+                  for (final album in albums)
+                    (
+                      album.cover?.isNotEmpty == true ? album.cover! : 'vinyl',
+                      album.title,
+                      album.artist ?? 'Album',
+                    ),
+                ],
+                (i) => openAlbum(albums[i]),
+                artBuilder: (i, art) {
+                  final album = albums[i];
+                  final preview = player.api!.albumPreviews.value[album.id];
+                  if (preview == null) return _Art(art, 122);
+                  return ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.memory(
+                      preview.bytes,
+                      width: 122,
+                      height: 122,
+                      fit: BoxFit.cover,
+                      cacheWidth: 384,
+                      excludeFromSemantics: true,
+                      errorBuilder: (_, _, _) => _Art(preview.url, 122),
+                    ),
+                  );
+                },
+              ),
             ),
           ),
-        if (player.queue.length > 1)
-          shelf(
-            'More New Releases',
-            List.generate(math.min(player.queue.length - 1, 8), (i) => i + 1),
-          ),
+        if (catalog.length > 1)
+          shelf('More New Releases', catalog.skip(1).take(8).toList()),
         if (indices('top_tracks').isNotEmpty)
           shelf('Your Most Played', indices('top_tracks')),
         if (indices('trending').isNotEmpty)
           shelf('Trending', indices('trending')),
-        _Section(
-          'All Songs',
-          ListenableBuilder(
-            listenable: player,
-            builder: (context, _) => Column(
-              children: [
-                for (final (i, (art, title, artist)) in player.queue.indexed)
-                  ListTile(
-                    contentPadding: _inset,
-                    leading: _Art(art, 48),
-                    title: _Labels(title, artist),
-                    trailing: _SongControl(player, i),
-                    onTap: () => player.playOrPause(i),
-                  ),
-              ],
-            ),
-          ),
-        ),
+        const _Section('All Songs', SizedBox.shrink()),
       ],
     );
   }

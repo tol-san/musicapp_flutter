@@ -31,9 +31,15 @@ class _AlbumPageState extends State<_AlbumPage> {
       : widget.session.saved.contains(widget.item);
   void toggleSave() => setState(() {
     if (widget.item case final item?) {
-      if (!widget.session.saved.add(item)) widget.session.saved.remove(item);
-    } else if (!widget.session.savedAlbums.add(album.id)) {
-      widget.session.savedAlbums.remove(album.id);
+      widget.session.toggle(item);
+    } else {
+      final id = album.id;
+      final add = !widget.session.savedAlbums.contains(id);
+      widget.session.change(
+        () => add
+            ? widget.session.savedAlbums.add(id)
+            : widget.session.savedAlbums.remove(id),
+      );
     }
   });
   _Player get player => widget.player;
@@ -94,7 +100,20 @@ class _AlbumPageState extends State<_AlbumPage> {
     var fallback = false;
     try {
       tracks = await player.api!.albumSongs(album.id);
-    } catch (_) {
+    } catch (error) {
+      if (!temporaryFailure(error) &&
+          !(error is DioException &&
+              error.type == DioExceptionType.unknown &&
+              error.response == null)) {
+        if (mounted) {
+          setState(() {
+            songs = [];
+            loading = false;
+            cached = false;
+          });
+        }
+        return;
+      }
       fallback = true;
       tracks = player.tracks.where((t) => t.albumId == album.id).toList()
         ..sort((a, b) {

@@ -22,6 +22,12 @@ class Catalog extends Fake implements MusicApi {
   @override
   Future<SongLyrics?> lyrics(int id) async => null;
 
+  @override
+  Future<Map<String, List<Track>>> homeSongs({bool fresh = false}) async => {};
+  @override
+  Future<void> savePlayback(Json data) async {}
+  @override
+  Future<Json?> playback() async => null;
   final requested = <int>[];
   final liked = <int>{};
   @override
@@ -45,6 +51,9 @@ class Catalog extends Fake implements MusicApi {
       if (i == 1) 'cover_url': 'https://media.example/cover.jpg',
     }),
   );
+  @override
+  Future<({String url, DateTime? expires})> streamDetails(int id) async =>
+      (url: await stream(id), expires: null);
   @override
   Future<String> stream(int id) async {
     requested.add(id);

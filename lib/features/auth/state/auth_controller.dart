@@ -20,20 +20,23 @@ class AuthController extends AsyncNotifier<User?> {
   SessionCache? get cache => _cache;
 
   Future<void> _saveProfile(User user) async {
-    await _cache?.write('profile', {
+    final data = {
       'id': user.id,
       'email': user.email,
       'display_name': user.displayName,
       'avatar_url': user.avatarUrl,
       'bio': user.bio,
-    }, const Duration(hours: 1));
+    };
+    final cache = _cache;
+    await cache?.write('profile', data, const Duration(hours: 1));
+    await cache?.write('profile-offline', data, const Duration(days: 30));
   }
 
   AuthApi get _api => ref.read(authApiProvider);
 
   @override
   Future<User?> build() async {
-    // any 401 from a protected endpoint => drop session
+    // The interceptor only forwards a rejection for the active session.
     Future.microtask(
       () =>
           ref.read(unauthorizedCallbackProvider.notifier).state = _forceLogout,
@@ -56,14 +59,25 @@ class AuthController extends AsyncNotifier<User?> {
       return user;
     } on DioException catch (e) {
       if (e.response?.statusCode == 401) {
-        await storage.clear();
+        if (await storage.read() == token) await _forceLogout();
         return null;
       }
-      rethrow; // offline etc: don't wipe the token
+      if (temporaryFailure(e)) {
+        final offline = await _cache?.read<User>(
+          'profile-offline',
+          (json) => User.fromJson(json),
+        );
+        if (offline != null) return offline;
+      }
+      rethrow;
     }
   }
 
-  Future<void> _forceLogout() async {
+  Future<void>? _logoutPending;
+  Future<void> _forceLogout() => _logoutPending ??= _clearSession()
+      .whenComplete(() => _logoutPending = null);
+  Future<void> _clearSession() async {
+    ref.read(sessionRequestsProvider).reset();
     final cache = _cache;
     _cache = null;
     await ref.read(tokenStorageProvider).clear();
@@ -72,6 +86,8 @@ class AuthController extends AsyncNotifier<User?> {
   }
 
   Future<void> _complete(AuthResult r) async {
+    await _logoutPending;
+    ref.read(sessionRequestsProvider).reset();
     await ref.read(tokenStorageProvider).write(r.token);
     _cache = openCache(r.token);
     await _saveProfile(r.user);
@@ -130,10 +146,14 @@ class AuthController extends AsyncNotifier<User?> {
     ),
   );
   Future<void> logout() async {
+    final sessions = ref.read(sessionRequestsProvider);
+    final generation = sessions.generation;
     try {
       await _api.logout(); // best effort
     } catch (_) {}
-    await GoogleSignIn.instance.signOut().catchError((_) {});
-    await _forceLogout();
+    try {
+      await GoogleSignIn.instance.signOut();
+    } catch (_) {}
+    if (ref.mounted && generation == sessions.generation) await _forceLogout();
   }
 }

@@ -101,14 +101,15 @@ class AudioCache {
 
   String? directUrl(String url) {
     final uri = Uri.parse(url);
-    if (_android != null && uri.fragment == _android?.scope) {
+    if (_android != null && uri.fragment == _android.scope) {
       return uri.removeFragment().toString();
     }
     if (_disposed ||
         uri.host != '127.0.0.1' ||
         uri.port != _server?.port ||
-        uri.pathSegments.length != 2)
+        uri.pathSegments.length != 2) {
       return null;
+    }
     final route = _routes.remove(uri.pathSegments.first);
     if (route == null || route.expired) return null;
     return route.origin.toString();

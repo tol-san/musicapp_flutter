@@ -15,7 +15,13 @@ class SessionCache {
   final String _scope;
   bool _closed = false;
   static int get _now => DateTime.now().millisecondsSinceEpoch;
-  static final Future<Database?> _database = _open();
+  static Future<Database?>? _opening;
+  static Future<Database?> get _database async {
+    final pending = _opening ??= _open();
+    final db = await pending;
+    if (db == null && identical(_opening, pending)) _opening = null;
+    return db;
+  }
 
   static Future<Database?> _open() async {
     if (kIsWeb ||
@@ -67,12 +73,36 @@ class SessionCache {
     try {
       final db = await _database;
       if (db == null || _closed) return;
-      await db.insert('entries', {
-        'scope': _scope,
-        'name': name,
-        'value': jsonEncode(data),
-        'expires': _now + ttl.inMilliseconds,
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      final encoded = jsonEncode(data);
+      if (utf8.encode(encoded).length > 2 * 1024 * 1024) {
+        await remove(name);
+        return;
+      }
+      await db.transaction((tx) async {
+        await tx.insert('entries', {
+          'scope': _scope,
+          'name': name,
+          'value': encoded,
+          'expires': _now + ttl.inMilliseconds,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        await tx.delete('entries', where: 'expires <= ?', whereArgs: [_now]);
+        // Bound the total JSON payload across sessions, retaining newest writes.
+        final sizes = await tx.rawQuery(
+          'SELECT rowid, length(CAST(value AS BLOB)) AS bytes FROM entries ORDER BY rowid DESC',
+        );
+        var total = 0;
+        for (final (index, row) in sizes.indexed) {
+          total += row['bytes'] as int;
+          if (index >= 1024 || total > 16 * 1024 * 1024) {
+            await tx.delete(
+              'entries',
+              where: 'rowid <= ?',
+              whereArgs: [row['rowid']],
+            );
+            break;
+          }
+        }
+      });
     } catch (_) {
       // The network result remains usable if the disk is full.
     }

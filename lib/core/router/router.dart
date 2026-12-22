@@ -51,6 +51,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/',
         builder: (context, _) => Consumer(
           builder: (context, watch, _) => HomePage(
+            key: ObjectKey(watch.watch(musicProvider)),
             api: watch.watch(musicProvider),
             listener: watch.watch(authControllerProvider).value,
             onProfile: () => context.push('/studio'),

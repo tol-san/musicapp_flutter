@@ -162,9 +162,7 @@ extension StudioApi on MusicApi {
 
   Future<void> _invalidateCatalog() async {
     catalogChanged = true;
-    await Future.wait([
-      if (_cache != null) ...[_cache.remove('home'), _cache.remove('tracks')],
-    ]);
+    await invalidateCatalog();
   }
 
   Future<void> updateProfile(String name, String username, String bio) =>

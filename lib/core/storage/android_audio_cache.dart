@@ -61,8 +61,9 @@ class _AndroidAudioCache {
       final url = data['url'] as String;
       final expiry = DateTime.parse(data['expires_at'] as String);
       if (!expiry.isAfter(DateTime.now()) ||
-          !Uri.parse(url).path.endsWith('/hls/$id/master.m3u8'))
+          !Uri.parse(url).path.endsWith('/hls/$id/master.m3u8')) {
         return;
+      }
       await _channel.invokeMethod<void>('prefetch', {
         'url': url,
         'scope': scope,

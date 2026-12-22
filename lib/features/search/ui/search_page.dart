@@ -25,9 +25,43 @@ const _moods = <_Category>[
 ];
 
 class _Result {
-  const _Result(this.title, this.kind, this.art, this.tags, [this.artist = '']);
+  const _Result(
+    this.title,
+    this.kind,
+    this.art,
+    this.tags, [
+    this.artist = '',
+    this.id,
+    this.song,
+  ]);
   const _Result.playlist(this.title, this.art, this.artist, this.tags)
-    : kind = 'Playlist';
+    : kind = 'Playlist',
+      id = null,
+      song = null;
+  final int? id;
+  final Track? song;
+  String get key => '$kind:${id ?? title}';
+  @override
+  bool operator ==(Object other) => other is _Result && key == other.key;
+  @override
+  int get hashCode => key.hashCode;
+  Json get json => {
+    'id': id,
+    'title': title,
+    'kind': kind,
+    'art': art,
+    'artist': artist,
+  };
+  static _Result? restore(Json j) {
+    final id = j['id'] as int?;
+    if (id == null) {
+      return _catalog
+          .where((e) => e.kind == j['kind'] && e.title == j['title'])
+          .firstOrNull;
+    }
+    return _Result(j['title'], j['kind'], j['art'], const [], j['artist'], id);
+  }
+
   final String title, kind, art, artist;
   final List<String> tags;
 }
@@ -88,16 +122,93 @@ const _catalog = [
   ..._extraPlaylists,
 ];
 
-class _SearchSession {
-  final recent = [
-    _catalog[0],
-    _catalog[1],
-    _catalog[3],
-    _catalog[7],
-    _catalog[2],
-  ];
+class _SearchSession extends ChangeNotifier {
+  _SearchSession({this.api, this.library}) {
+    if (api == null) {
+      recent.addAll([
+        for (final i in [0, 1, 3, 7, 2]) _catalog[i],
+      ]);
+    }
+  }
+  final MusicApi? api;
+  final ListenerLibrary? library;
+  final recent = <_Result>[];
   final saved = <_Result>{};
   final savedAlbums = <int>{};
+  bool _disposed = false;
+  final _beforeLoad = <void Function()>[];
+  bool _loaded = false;
+  Future<void> restore() async {
+    final data = await library?.read();
+    if (_disposed) return;
+    try {
+      if (data != null) {
+        List<_Result> items(String name) => (data[name] as List)
+            .cast<Json>()
+            .map(_Result.restore)
+            .whereType<_Result>()
+            .toList();
+        final entries = items('recent'), choices = items('saved');
+        final albums = (data['albums'] as List).cast<int>().toList();
+        recent
+          ..clear()
+          ..addAll(entries);
+        saved
+          ..clear()
+          ..addAll(choices);
+        savedAlbums
+          ..clear()
+          ..addAll(albums);
+        for (final change in _beforeLoad) {
+          change();
+        }
+      }
+    } catch (_) {}
+    _loaded = true;
+    if (_beforeLoad.isNotEmpty) persist();
+    _beforeLoad.clear();
+    notifyListeners();
+  }
+
+  void change(void Function() action) {
+    action();
+    if (library == null) return;
+    if (!_loaded) {
+      _beforeLoad.add(action);
+      return;
+    }
+    persist();
+  }
+
+  void persist() {
+    unawaited(
+      library?.save({
+        'recent': [for (final e in recent.take(30)) e.json],
+        'saved': [for (final e in saved) e.json],
+        'albums': savedAlbums.toList(),
+      }),
+    );
+  }
+
+  bool contains(_Result item) => item.kind == 'Album' && item.id != null
+      ? savedAlbums.contains(item.id)
+      : saved.contains(item);
+  void toggle(_Result item) {
+    final add = !contains(item);
+    change(() {
+      if (item.kind == 'Album' && item.id != null) {
+        add ? savedAlbums.add(item.id!) : savedAlbums.remove(item.id!);
+      } else {
+        add ? saved.add(item) : saved.remove(item);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
 }
 
 class _MusicSearch extends StatefulWidget {
@@ -117,13 +228,111 @@ class _MusicSearchState extends State<_MusicSearch> {
   final input = TextEditingController();
   final focus = FocusNode();
   List<_Result> get recent => widget.session.recent;
-  Set<_Result> get saved => widget.session.saved;
+  final hits = <_Result>[];
+  Timer? debounce;
+  CancelToken? pending;
+  int offset = 0;
+  bool more = false, failed = false;
+  void refresh() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.session.addListener(refresh);
+    input.addListener(queryChanged);
+  }
+
+  String _lastQuery = '';
+  void queryChanged() {
+    if (widget.session.api == null) return;
+    final query = input.text.trim();
+    if (query == _lastQuery) return;
+    _lastQuery = query;
+    debounce?.cancel();
+    pending?.cancel();
+    pending = null;
+    hits.clear();
+    offset = 0;
+    more = false;
+    failed = false;
+    if (query.runes.length >= 2 && query.runes.length <= 100) {
+      debounce = Timer(const Duration(milliseconds: 350), () => fetch(query));
+    }
+    refresh();
+  }
+
+  Future<void> fetch(String query) async {
+    if (pending != null || !mounted || input.text.trim() != query) return;
+    final cancel = pending = CancelToken();
+    try {
+      final page = await widget.session.api!.search(query, offset, cancel);
+      if (!mounted || cancel.isCancelled || pending != cancel) return;
+      List<Json> rows(String key) =>
+          (page[key] as List? ?? const []).cast<Json>();
+      final songs = rows('tracks'),
+          artists = rows('artists'),
+          albums = rows('albums');
+      final results = [
+        for (final t in songs.map(Track.new))
+          _Result(
+            t.title,
+            'Song',
+            t.cover ?? 'vinyl',
+            const [],
+            t.artist,
+            t.id,
+            t,
+          ),
+        for (final a in artists)
+          _Result(
+            a['name'],
+            'Artist',
+            a['image_url'] ?? 'artist1',
+            const [],
+            '',
+            a['id'],
+          ),
+        for (final a in albums)
+          _Result(
+            a['title'],
+            'Album',
+            a['cover_url'] ?? 'vinyl',
+            const [],
+            a['artist'] ?? '',
+            a['id'],
+          ),
+      ];
+      final seen = hits.toSet();
+      hits.addAll(results.where(seen.add));
+      offset += 20;
+      more =
+          offset < 1000 &&
+          [songs, artists, albums].any((list) => list.length == 20);
+      failed = false;
+    } catch (error) {
+      if (!cancel.isCancelled && mounted && pending == cancel) {
+        failed = true;
+        debugPrint('Search failed (${error.runtimeType})');
+      }
+    } finally {
+      if (mounted && pending == cancel) {
+        pending = null;
+        refresh();
+      }
+    }
+  }
+
   bool editing = false;
   bool expanded = false;
   String filter = 'All';
 
   @override
   void dispose() {
+    widget.session.removeListener(refresh);
+    debounce?.cancel();
+    pending?.cancel();
     input.dispose();
     focus.dispose();
     super.dispose();
@@ -143,9 +352,12 @@ class _MusicSearchState extends State<_MusicSearch> {
   }
 
   void select(_Result item) {
-    recent.remove(item);
-    recent.insert(0, item);
-    if (item.kind == 'Playlist' || item.kind == 'Album') {
+    widget.session.change(() {
+      recent.remove(item);
+      recent.insert(0, item);
+      if (recent.length > 30) recent.removeLast();
+    });
+    if (item.id != null || item.kind == 'Playlist' || item.kind == 'Album') {
       focus.unfocus();
       widget.onCollection(item);
     } else {
@@ -156,6 +368,7 @@ class _MusicSearchState extends State<_MusicSearch> {
   void back() {
     if (!editing) return widget.onHome();
     focus.unfocus();
+    input.clear();
     setState(() => editing = false);
   }
 
@@ -254,6 +467,9 @@ class _MusicSearchState extends State<_MusicSearch> {
                 cursorColor: _purple,
                 keyboardAppearance: Brightness.dark,
                 textInputAction: TextInputAction.search,
+                onSubmitted: (_) {
+                  if (failed) fetch(input.text.trim());
+                },
                 onChanged: (_) => setState(() {
                   if (input.text.trim().isEmpty) filter = 'All';
                 }),
@@ -420,6 +636,21 @@ class _MusicSearchState extends State<_MusicSearch> {
     final recents = query.isEmpty;
     final items = recents
         ? recent
+        : widget.session.api != null
+        ? [
+                ...hits,
+                ..._catalog.where(
+                  (item) =>
+                      item.kind == 'Playlist' &&
+                      [
+                        item.title,
+                        item.artist,
+                        ...item.tags,
+                      ].any((s) => s.toLowerCase().contains(query)),
+                ),
+              ]
+              .where((item) => filter == 'All' || filter == '${item.kind}s')
+              .toList()
         : _catalog
               .where(
                 (item) =>
@@ -447,7 +678,8 @@ class _MusicSearchState extends State<_MusicSearch> {
                 ),
                 if (recent.isNotEmpty)
                   TextButton(
-                    onPressed: () => setState(recent.clear),
+                    onPressed: () =>
+                        setState(() => widget.session.change(recent.clear)),
                     child: const Text('Clear all'),
                   ),
               ],
@@ -501,7 +733,21 @@ class _MusicSearchState extends State<_MusicSearch> {
                   itemCount: items.length,
                   itemBuilder: (_, index) {
                     final item = items[index];
-                    final added = saved.contains(item);
+                    if (!recents &&
+                        more &&
+                        !failed &&
+                        pending == null &&
+                        index == items.length - 1) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted &&
+                            more &&
+                            pending == null &&
+                            query == input.text.trim().toLowerCase()) {
+                          fetch(input.text.trim());
+                        }
+                      });
+                    }
+                    final added = widget.session.contains(item);
                     return ListTile(
                       leading: _Art(item.art, 50, round: item.kind == 'Artist'),
                       title: Text(
@@ -522,8 +768,11 @@ class _MusicSearchState extends State<_MusicSearch> {
                       trailing: recents
                           ? IconButton(
                               tooltip: 'Remove ${item.title}',
-                              onPressed: () =>
-                                  setState(() => recent.remove(item)),
+                              onPressed: () => setState(
+                                () => widget.session.change(
+                                  () => recent.remove(item),
+                                ),
+                              ),
                               icon: const Icon(Icons.close),
                             )
                           : IconButton(
@@ -531,7 +780,7 @@ class _MusicSearchState extends State<_MusicSearch> {
                                   ? 'Unsave ${item.title}'
                                   : 'Save ${item.title}',
                               onPressed: () => setState(() {
-                                if (!saved.add(item)) saved.remove(item);
+                                widget.session.toggle(item);
                               }),
                               icon: Icon(
                                 added

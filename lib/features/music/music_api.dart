@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -54,12 +55,15 @@ final musicProvider = Provider.autoDispose((ref) {
   );
   final audio = userId == null ? null : AudioCache(storage, userId);
   if (audio != null) ref.onDispose(audio.dispose);
-  return MusicApi(
+  final music = MusicApi(
     ref.watch(dioProvider),
     storage,
     cache: ref.read(authControllerProvider.notifier).cache,
     audio: audio,
   );
+  if (userId != null) unawaited(music.restorePlays());
+  ref.onDispose(music.close);
+  return music;
 });
 
 const formats = {
@@ -372,22 +376,46 @@ class MusicApi {
         },
       );
 
-  Future<Map<String, List<int>>> homeSongs() async {
-    Map<String, List<int>> decode(dynamic data) => {
+  Future<Map<String, List<Track>>> homeSongs({bool fresh = false}) async {
+    Map<String, List<Track>> decode(dynamic data) => {
       for (final section in (data['sections'] as List).cast<Json>())
         if (section['type'] == 'tracks')
           section['key'] as String: (section['items'] as List)
               .cast<Json>()
-              .map((e) => e['id'] as int)
+              .map(Track.new)
               .toList(),
     };
-
-    final cached = await _cache?.read('home', decode);
-    if (cached != null) return cached;
+    if (!fresh) {
+      final cached = await _cache?.read('home', decode);
+      if (cached != null) return cached;
+    }
+    final revision = _homeRevision;
     final result = await api.get<Json>('/home', queryParameters: {'limit': 5});
     final home = decode(result.data!);
-    await _cache?.write('home', result.data!, const Duration(minutes: 5));
+    if (revision == _homeRevision) {
+      await _cache?.write('home', result.data!, const Duration(minutes: 5));
+    }
     return home;
+  }
+
+  Future<Json> search(String query, int offset, CancelToken cancel) async {
+    final response = await api.get<Json>(
+      '/search',
+      queryParameters: {'q': query.trim(), 'offset': offset, 'limit': 20},
+      cancelToken: cancel,
+    );
+    return response.data!;
+  }
+
+  Future<Track> trackById(int id) async =>
+      Track((await api.get<Json>('/tracks/$id')).data!);
+
+  Future<List<Release>> albumPage(int offset) async {
+    final rows = await api.get<List>(
+      '/albums',
+      queryParameters: {'limit': 20, 'offset': offset},
+    );
+    return rows.data!.cast<Json>().map(Release.new).toList();
   }
 
   Future<List<Release>> publishedAlbums() async {
@@ -400,21 +428,28 @@ class MusicApi {
     return Release(response.data!).tracks;
   }
 
-  Future<List<Track>> published() async {
+  Future<List<Track>> published() => catalogPage(0);
+
+  Future<List<Track>> catalogPage(int offset, {bool fresh = false}) async {
     List<Track> decode(dynamic data) =>
         (data as List).cast<Json>().map(Track.new).toList();
 
-    final cached = await _cache?.read('tracks', decode);
+    final revision = _catalogRevision;
+    final cached = fresh || offset != 0
+        ? null
+        : await _cache?.read('tracks', decode);
     if (cached != null) return cached;
     final rows = await api.get<List>(
       '/tracks',
-      queryParameters: {'limit': 100},
+      queryParameters: {'limit': 100, if (offset != 0) 'offset': offset},
     );
     final tracks = decode(rows.data!);
     // Leave Retry functional when the catalog is initially empty.
-    if (tracks.isNotEmpty) {
+    if (revision != _catalogRevision) return tracks;
+    if (offset == 0 && tracks.isNotEmpty) {
       await _cache?.write('tracks', rows.data!, const Duration(minutes: 15));
     }
+    if (offset == 0 && tracks.isEmpty) await _cache?.remove('tracks');
     return tracks;
   }
 
@@ -496,7 +531,7 @@ class MusicApi {
     } else {
       await api.delete(route);
     }
-    await _cache?.remove('home');
+    await invalidateHome();
   }
 
   Future<void> like(int id, bool liked) async {
@@ -506,12 +541,28 @@ class MusicApi {
     } else {
       await api.delete(path);
     }
-    await _cache?.remove('tracks');
+    await invalidateCatalog();
+  }
+
+  int _catalogRevision = 0;
+  Future<void> invalidateCatalog() async {
+    _catalogRevision++;
+    await Future.wait([
+      if (_cache != null) _cache.remove('tracks'),
+      invalidateHome(),
+    ]);
+  }
+
+  int _homeRevision = 0;
+  Future<void> invalidateHome() async {
+    _homeRevision++;
+    await _cache?.remove('home');
   }
 
   Future<void> reportPlay(int id, int seconds) async {
     final country = await listeningCountry();
-    await api.post(
+    if (_closed) return;
+    final result = await api.post(
       '/plays',
       data: {
         'track_id': id,
@@ -519,12 +570,131 @@ class MusicApi {
         'country_code': ?country,
       },
     );
+    if (result.data is! Json || result.data['counted'] != false) {
+      await invalidateHome();
+    }
+  }
+
+  final _pendingPlays = <int, ({int seconds, DateTime until})>{};
+  static const _playKey = 'pending-plays';
+  Future<void>? _restoring;
+  Future<void> restorePlays() => _restoring ??= _restorePlays();
+  Future<void> _restorePlays() async {
+    final rows = await _cache?.read(
+      _playKey,
+      (data) => (data as List).cast<Json>(),
+    );
+    if (_closed || rows == null) return;
+    try {
+      for (final row in rows.take(32)) {
+        final until = DateTime.fromMillisecondsSinceEpoch(row['until']);
+        if (until.isAfter(DateTime.now())) {
+          _pendingPlays[row['id'] as int] = (
+            seconds: row['seconds'] as int,
+            until: until,
+          );
+        }
+      }
+    } catch (_) {
+      await _cache?.remove(_playKey);
+    }
+    if (_pendingPlays.isNotEmpty) await retryPlays();
+  }
+
+  Future<void> _savePlays() async {
+    if (_cache == null || _closed) return;
+    if (_pendingPlays.isEmpty) {
+      await _cache.remove(_playKey);
+      return;
+    }
+    await _cache.write(_playKey, [
+      for (final entry in _pendingPlays.entries)
+        {
+          'id': entry.key,
+          'seconds': entry.value.seconds,
+          'until': entry.value.until.millisecondsSinceEpoch,
+        },
+    ], const Duration(minutes: 4));
+  }
+
+  Timer? _retry;
+  bool _closed = false, _flushing = false;
+  void close() {
+    _closed = true;
+    _retry?.cancel();
+    _pendingPlays.clear();
+  }
+
+  // Finish retries inside the backend's five-minute deduplication window.
+  Future<void> submitPlay(int id, int seconds) async {
+    if (_closed) return;
+    await _restoring;
+    if (_closed) return;
+    _pendingPlays.putIfAbsent(
+      id,
+      () => (
+        seconds: seconds,
+        until: DateTime.now().add(const Duration(minutes: 4)),
+      ),
+    );
+    if (_pendingPlays.length > 32) {
+      _pendingPlays.remove(_pendingPlays.keys.first);
+    }
+    await _savePlays();
+    await retryPlays();
+  }
+
+  Future<void> retryPlays() async {
+    if (_flushing || _closed) return;
+    _flushing = true;
+    _retry?.cancel();
+    try {
+      for (final id in _pendingPlays.keys.toList()) {
+        final pending = _pendingPlays[id];
+        if (_closed || pending == null) break;
+        if (pending.until.isAfter(DateTime.now())) {
+          try {
+            await reportPlay(id, pending.seconds);
+          } catch (error) {
+            if (temporaryFailure(error)) break;
+          }
+        }
+        _pendingPlays.remove(id);
+      }
+    } finally {
+      await _savePlays();
+      _flushing = false;
+      if (!_closed && _pendingPlays.isNotEmpty) {
+        _retry = Timer(const Duration(seconds: 20), retryPlays);
+      }
+    }
+  }
+
+  Future<Json?> playback() async {
+    try {
+      return (await api.get<Json>('/me/playback')).data;
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) return null;
+      rethrow;
+    }
+  }
+
+  Future<void> savePlayback(Json data) async {
+    if (!_closed) await api.put('/me/playback', data: data);
   }
 
   String? directUrl(String url) => _audio?.directUrl(url);
 
   Future<Json> _authorize(int id) async =>
       (await api.get<Json>('/tracks/$id/stream')).data!;
+
+  Future<({String url, DateTime? expires})> directDetails(int id) async {
+    final data = await _authorize(id);
+    return (
+      url: data['url'] as String,
+      expires: DateTime.tryParse(data['expires_at'] ?? ''),
+    );
+  }
 
   Future<String> freshDirectStream(int id) async =>
       (await _authorize(id))['url'] as String;

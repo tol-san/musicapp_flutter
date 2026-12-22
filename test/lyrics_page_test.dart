@@ -214,8 +214,14 @@ void main() {
       await t.pump();
       await t.pump(const Duration(milliseconds: 600));
       await t.pump();
-      expect(t.widget<Text>(find.text(bio)).maxLines, isNull);
       expect(find.text('16,160,468'), findsOneWidget);
+      await t.scrollUntilVisible(
+        find.text(bio),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await t.pumpAndSettle();
+      expect(t.widget<Text>(find.text(bio)).maxLines, isNull);
       await t.scrollUntilVisible(
         find.text('Artist details'),
         300,

@@ -8,7 +8,7 @@ import 'package:musicapp_flutter/features/music/music_api.dart';
 import 'listener_test.dart' show Engine;
 
 class _Catalog extends MusicApi {
-  _Catalog({bool offline = false}) : super(Dio(), Dio()) {
+  _Catalog({bool offline = false, int? unavailable}) : super(Dio(), Dio()) {
     const album = {'id': 7, 'title': 'First Light'};
     Json song(int id) => {
       'id': id,
@@ -22,6 +22,16 @@ class _Catalog extends MusicApi {
     api.interceptors.add(
       InterceptorsWrapper(
         onRequest: (r, handler) {
+          if (r.path == '/albums/7' && unavailable != null) {
+            handler.reject(
+              DioException(
+                requestOptions: r,
+                type: DioExceptionType.badResponse,
+                response: Response(requestOptions: r, statusCode: unavailable),
+              ),
+            );
+            return;
+          }
           final data = switch (r.path) {
             '/tracks' => [song(1), song(2)],
             '/albums' when !offline => [
@@ -54,11 +64,36 @@ class _Catalog extends MusicApi {
   @override
   Future<SongLyrics?> lyrics(int id) async => null;
   @override
+  Future<({String url, DateTime? expires})> streamDetails(int id) async =>
+      (url: await stream(id), expires: null);
+  @override
   Future<String> stream(int id) async =>
       'https://media.example/$id/master.m3u8';
 }
 
 void main() {
+  for (final status in [403, 404]) {
+    testWidgets('Album $status never falls back to old tracks', (t) async {
+      await t.pumpWidget(
+        MaterialApp(
+          home: HomePage(
+            api: _Catalog(unavailable: status),
+            audio: Engine(),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final album = find.text('First Light').first;
+      await t.ensureVisible(album);
+      await t.pumpAndSettle();
+      await t.tap(album.hitTestable());
+      await t.pumpAndSettle();
+      expect(find.text('Showing cached songs. Retry'), findsNothing);
+      expect(find.text('Track 2'), findsNothing);
+      expect(find.text('Couldn’t load songs. Retry'), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+    });
+  }
   for (final playlist in [false, true]) {
     testWidgets(
       'Pinned controls on a short ${playlist ? "playlist" : "album"} at phone width',

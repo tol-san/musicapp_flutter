@@ -4,6 +4,10 @@ import 'dart:io' show Directory, File;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart' show CancelToken, DioException, DioExceptionType;
+
+import '../../core/storage/listener_library.dart';
+
 import 'package:audio_session/audio_session.dart' as session;
 import 'package:audio_service/audio_service.dart' as media;
 import 'package:cached_network_image/cached_network_image.dart';
@@ -113,19 +117,79 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   _Player? player;
   bool failed = false;
+  bool _loading = false;
+  double _pullDistance = 0;
   int tab = 0;
+  int _openRequest = 0;
   bool get searching => tab == 1;
-  void selectTab(int value) => setState(() => tab = value);
+  void selectTab(int value) => setState(() {
+    _openRequest++;
+    tab = value;
+  });
   Future<void> openCollection(_Result item) async {
     final current = player;
     if (current == null) return;
-    final match = item.kind == 'Album'
-        ? albums
-              .where((a) => a.title.toLowerCase() == item.title.toLowerCase())
-              .firstOrNull
+    final request = ++_openRequest;
+    final id = item.id;
+    if (id != null && current.api != null) {
+      try {
+        if (item.kind == 'Song') {
+          final track = item.song ?? await current.api!.trackById(id);
+          if (!mounted ||
+              request != _openRequest ||
+              player != current ||
+              track.id != id) {
+            return;
+          }
+          current.leaveAlbum();
+          current.select(current.merge([track]).single);
+          _open(context, current);
+          return;
+        }
+        if (item.kind == 'Artist') {
+          final info = await current.api!.artistProfile(id);
+          if (!mounted ||
+              request != _openRequest ||
+              player != current ||
+              info == null) {
+            return;
+          }
+          final ArtistCredit lead = (
+            id: id,
+            name: item.title,
+            imageUrl: item.art.startsWith('http') ? item.art : null,
+            role: 'Main Artist',
+          );
+          await Navigator.of(context).push<void>(
+            MaterialPageRoute(
+              builder: (_) => Theme(
+                data: _musicTheme,
+                child: _ArtistDetails(
+                  current,
+                  lead,
+                  info,
+                  _artistImageUrl(info, lead),
+                ),
+              ),
+            ),
+          );
+          return;
+        }
+      } catch (error) {
+        debugPrint('Opening search result failed (${error.runtimeType})');
+        return;
+      }
+    }
+    final match = item.kind == 'Album' && id != null
+        ? Release({
+            'id': id,
+            'title': item.title,
+            'artist': {'name': item.artist},
+            'cover_url': item.art.startsWith('http') ? item.art : null,
+          })
         : null;
     await _showCollection(
       context,
@@ -137,7 +201,155 @@ class _HomePageState extends State<HomePage> {
     if (mounted) setState(() {});
   }
 
-  final searchSession = _SearchSession();
+  late final searchSession = _SearchSession(
+    api: widget.api,
+    library: widget.listener == null
+        ? null
+        : ListenerLibrary(widget.listener!.id),
+  );
+  final catalog = <int>[];
+  int offset = 0, albumOffset = 0, revision = 0;
+  bool more = false,
+      moreAlbums = false,
+      paging = false,
+      pagingAlbums = false,
+      refreshing = false;
+  Timer? refreshTimer;
+  DateTime updated = DateTime.now();
+
+  void libraryChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      if (DateTime.now().difference(updated) >= const Duration(minutes: 1) ||
+          failed) {
+        refresh();
+      }
+      player?.flushPlays();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      player?.checkpoint();
+    }
+  }
+
+  void scheduleRefresh() {
+    refreshTimer?.cancel();
+    updated = DateTime.now();
+    refreshTimer = Timer(const Duration(minutes: 5), () {
+      if (mounted &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        refresh();
+      }
+    });
+  }
+
+  Future<void> refresh() async {
+    final current = player;
+    if (refreshing || widget.api == null) return;
+    if (current == null) {
+      if (failed) await load();
+      return;
+    }
+    refreshing = true;
+    final stamp = ++revision;
+    try {
+      final tracks = await current.api!.catalogPage(0, fresh: true);
+      // Keep already visible pages available during background refreshes.
+      final oldOffset = offset;
+      while (tracks.isNotEmpty &&
+          tracks.length < oldOffset &&
+          tracks.length % 100 == 0) {
+        if (!mounted || player != current || stamp != revision) return;
+        final page = await current.api!.catalogPage(tracks.length, fresh: true);
+        if (page.isEmpty) break;
+        tracks.addAll(page);
+      }
+      if (!mounted || player != current || stamp != revision) return;
+      setState(() {
+        catalog
+          ..clear()
+          ..addAll(current.merge(tracks, update: true).toSet());
+        offset = tracks.length;
+        more = offset > 0 && offset % 100 == 0;
+        failed = false;
+      });
+      await Future.wait([
+        loadAlbums(current),
+        loadSections(current, fresh: true),
+      ]);
+    } catch (error) {
+      debugPrint('Catalog refresh failed (${error.runtimeType})');
+    } finally {
+      refreshing = false;
+      if (mounted) scheduleRefresh();
+    }
+  }
+
+  Future<void> nextPage({bool album = false}) async {
+    final current = player;
+    if (current == null ||
+        refreshing ||
+        (album ? pagingAlbums || !moreAlbums : paging || !more)) {
+      return;
+    }
+    final stamp = revision;
+    try {
+      if (album) {
+        pagingAlbums = true;
+        final page = await current.api!.albumPage(albumOffset);
+        if (!mounted || current != player || stamp != revision) return;
+        setState(() {
+          final ids = albums.map((a) => a.id).toSet();
+          final before = albums.length;
+          albums.addAll(page.where((a) => ids.add(a.id)));
+          albumOffset += page.length;
+          moreAlbums = page.length == 20 && albums.length > before;
+        });
+      } else {
+        paging = true;
+        final page = await current.api!.catalogPage(offset);
+        if (!mounted || current != player || stamp != revision) return;
+        setState(() {
+          final seen = catalog.toSet();
+          final before = catalog.length;
+          catalog.addAll(current.merge(page).where(seen.add));
+          offset += page.length;
+          more = page.length == 100 && catalog.length > before;
+        });
+      }
+    } catch (error) {
+      debugPrint('Catalog pagination failed (${error.runtimeType})');
+    } finally {
+      if (album) {
+        pagingAlbums = false;
+      } else {
+        paging = false;
+      }
+    }
+  }
+
+  Future<void> loadSections(_Player current, {bool fresh = false}) async {
+    final stamp = revision;
+    try {
+      final data = await current.api!.homeSongs(fresh: fresh);
+      if (!mounted || current != player || stamp != revision) return;
+      setState(() {
+        sections = {
+          for (final entry in data.entries)
+            entry.key: current
+                .merge(entry.value)
+                .map((i) => current.tracks[i].id)
+                .toList(),
+        };
+      });
+    } catch (error) {
+      debugPrint('Home sections unavailable (${error.runtimeType})');
+    }
+  }
+
   Map<String, List<int>> sections = {};
   @override
   void initState() {
@@ -145,8 +357,10 @@ class _HomePageState extends State<HomePage> {
     if (widget.api == null) {
       player = _Player.preview();
     } else {
+      WidgetsBinding.instance.addObserver(this);
+      searchSession.addListener(libraryChanged);
+      unawaited(searchSession.restore());
       load();
-      if (widget.listener != null) _preparedProfile = _ProfileLoad(widget.api!);
     }
   }
 
@@ -154,42 +368,67 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> loadAlbums(_Player current) async {
     try {
+      final stamp = revision;
       final releases = await current.api!.publishedAlbums();
-      if (mounted && player == current) setState(() => albums = releases);
+      while (releases.length < albumOffset &&
+          releases.isNotEmpty &&
+          releases.length % 20 == 0) {
+        if (!mounted || player != current || revision != stamp) return;
+        final page = await current.api!.albumPage(releases.length);
+        if (page.isEmpty) break;
+        releases.addAll(page);
+      }
+      if (mounted && player == current && revision == stamp) {
+        setState(() {
+          albums = List.of(releases);
+          albumOffset = releases.length;
+          moreAlbums = albumOffset > 0 && albumOffset % 20 == 0;
+        });
+      }
     } catch (_) {
       // Keep albums from the cached track list available offline.
     }
   }
 
   Future<void> load() async {
+    if (_loading) return;
+    _loading = true;
     try {
       final tracks = await widget.api!.published();
       if (mounted) {
         setState(() {
           player = _Player.live(widget.api!, tracks, widget.audio)
             ..librarySession = searchSession;
+          failed = false;
+          catalog
+            ..clear()
+            ..addAll(List.generate(tracks.length, (i) => i));
+          offset = tracks.length;
+          more = offset == 100;
           albums = {
             for (final album in tracks.map((t) => t.album).whereType<Release>())
               album.id: album,
           }.values.toList();
         });
+        scheduleRefresh();
         if (tracks.isNotEmpty) {
           unawaited(loadAlbums(player!));
-          try {
-            final data = await widget.api!.homeSongs();
-            if (mounted) setState(() => sections = data);
-          } catch (_) {
-            /* The track list remains playable while Home is unavailable. */
-          }
+          unawaited(loadSections(player!));
+          if (widget.listener != null) unawaited(player!.restorePlayback());
         }
       }
     } catch (_) {
       if (mounted) setState(() => failed = true);
+    } finally {
+      _loading = false;
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    refreshTimer?.cancel();
+    searchSession.dispose();
     player?.dispose();
     super.dispose();
   }
@@ -251,16 +490,69 @@ class _HomePageState extends State<HomePage> {
       api?.pauseListener = null;
     }
     if (!mounted || api == null || !api.catalogChanged) return;
-    // Leave an active listener queue undisturbed.
-    if (player?.playing == true || player?.busy == true) return;
     api.catalogChanged = false;
-    setState(() {
-      player?.dispose();
-      player = null;
-      failed = false;
-      sections = {};
-    });
-    await load();
+    await refresh();
+  }
+
+  Widget homeList({
+    required Key key,
+    required EdgeInsets padding,
+    required List<Widget> children,
+  }) {
+    final current = player;
+    final rows = current == null || widget.api == null || failed
+        ? 0
+        : catalog.length;
+    return NotificationListener<ScrollNotification>(
+      onNotification: (n) {
+        if (widget.api != null &&
+            n.depth == 0 &&
+            n.metrics.axis == Axis.vertical) {
+          if (n.metrics.extentAfter < 500 && n is ScrollUpdateNotification) {
+            nextPage();
+          }
+          if (n is ScrollStartNotification) _pullDistance = 0;
+          if (n is OverscrollNotification &&
+              n.dragDetails != null &&
+              n.metrics.extentBefore == 0) {
+            _pullDistance -= n.overscroll;
+          }
+          if (n is ScrollUpdateNotification &&
+              n.dragDetails != null &&
+              n.metrics.pixels < 0) {
+            _pullDistance = math.max(_pullDistance, -n.metrics.pixels);
+          }
+          if (n is ScrollEndNotification && _pullDistance >= 60) {
+            _pullDistance = 0;
+            refresh();
+          }
+        }
+        return false;
+      },
+      child: ListView.builder(
+        physics: widget.api == null
+            ? null
+            : const AlwaysScrollableScrollPhysics(),
+        key: key,
+        padding: padding,
+        itemCount: children.length + rows,
+        itemBuilder: (_, index) {
+          if (index < children.length) return children[index];
+          final i = catalog[index - children.length];
+          final (art, title, artist) = current!.queue[i];
+          return ListTile(
+            contentPadding: _inset,
+            leading: _Art(art, 48),
+            title: _Labels(title, artist),
+            trailing: ListenableBuilder(
+              listenable: current,
+              builder: (_, _) => _SongControl(current, i),
+            ),
+            onTap: () => current.playOrPause(i),
+          );
+        },
+      ),
+    );
   }
 
   @override
@@ -295,7 +587,7 @@ class _HomePageState extends State<HomePage> {
                       session: searchSession,
                       onHome: () => selectTab(0),
                     )
-                  : ListView(
+                  : homeList(
                       key: const PageStorageKey('music-home'),
                       padding: const EdgeInsets.symmetric(vertical: 18),
                       children: [
@@ -352,7 +644,7 @@ class _HomePageState extends State<HomePage> {
                           color: Colors.white12,
                         ),
                         if (widget.api != null)
-                          if (failed || player?.queue.isEmpty == true)
+                          if (failed || (player != null && catalog.isEmpty))
                             Padding(
                               padding: const EdgeInsets.all(32),
                               child: Column(
@@ -386,6 +678,8 @@ class _HomePageState extends State<HomePage> {
                                 sections,
                                 albums,
                                 searchSession,
+                                catalog,
+                                () => nextPage(album: true),
                               ),
                             )
                         else ...[

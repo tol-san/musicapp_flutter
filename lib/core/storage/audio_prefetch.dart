@@ -114,8 +114,9 @@ class _Prefetch {
       if (_running.length >= 2) break;
       if (job.route.ready.contains(job.path) ||
           _running.containsKey(job) ||
-          (_failed[job]?.isAfter(DateTime.now()) ?? false))
+          (_failed[job]?.isAfter(DateTime.now()) ?? false)) {
         continue;
+      }
       final token = CancelToken();
       _running[job] = token;
       unawaited(_run(job, token));
