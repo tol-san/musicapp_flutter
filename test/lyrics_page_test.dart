@@ -53,6 +53,24 @@ class _TimedSongs extends _Songs {
 }
 
 void main() {
+  test('subtitle highlighting stops in gaps and after the final line', () {
+    final song = SongLyrics.fromJson({
+      'lyrics': 'A\nB',
+      'lines': [
+        {'start_ms': 250, 'end_ms': 900, 'text': 'A'},
+        {'start_ms': 1205, 'end_ms': 2000, 'text': 'B'},
+      ],
+    });
+    expect([250, 899, 900, 1205, 2000, 300].map(song.lineAt), [
+      0,
+      0,
+      -1,
+      1,
+      -1,
+      0,
+    ]);
+  });
+
   test('millisecond timing boundaries and legacy text', () {
     final song = SongLyrics.fromJson({
       'lyrics': 'A\nB',

@@ -553,7 +553,7 @@ class _TimedLyricsState extends State<_TimedLyrics> {
     final next = current;
     if (active == next) return;
     setState(() => active = next);
-    reveal();
+    if (next >= 0) reveal();
   }
 
   void reveal({bool animate = true}) {

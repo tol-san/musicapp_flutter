@@ -159,6 +159,7 @@ Widget _track(
           });
         },
         refresh,
+        fullScreen: true,
         albums: albums,
         album: t.albumId,
       );
@@ -172,17 +173,48 @@ Widget _track(
         enabled: !pending.containsKey(id),
       ),
     ),
-    _Action('Edit lyrics', Icons.lyrics_outlined, () async {
-      final source = await api.lyricSource(id);
-      if (!ctx.mounted) return;
-      await _edit(
-        ctx,
-        'Edit lyrics',
-        {'Lyrics': source},
-        (values, _) => api.saveLyrics(id, values['Lyrics']!),
-        refresh,
+    _Action('Upload lyrics', Icons.upload_file_outlined, () async {
+      // Some file pickers have no MIME mapping for LRC. Check the name here.
+      final file = await FilePicker.pickFile(
+        dialogTitle: 'Choose TXT, LRC, SRT, VTT or TTML lyrics',
       );
+      if (file == null || !ctx.mounted) return;
+      final format = file.name.split('.').last.toLowerCase();
+      if (!file.name.contains('.') ||
+          !const {'txt', 'lrc', 'srt', 'vtt', 'ttml'}.contains(format)) {
+        throw const FormatException(
+          'Choose a TXT, LRC, SRT, VTT or TTML file.',
+        );
+      }
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in file.readAsByteStream()) {
+        if (bytes.length + chunk.length > 128 * 1024) {
+          throw const FormatException('Choose a lyrics file up to 128 KiB.');
+        }
+        bytes.add(chunk);
+      }
+      final String source;
+      try {
+        source = utf8.decode(bytes.takeBytes());
+      } on FormatException {
+        throw const FormatException(
+          'Save your lyrics file as UTF-8 and try again.',
+        );
+      }
+      if (source.trim().isEmpty || source.contains('\x00')) {
+        throw const FormatException('Choose a non-empty UTF-8 lyrics file.');
+      }
+      if (!ctx.mounted) return;
+      await api.saveLyrics(id, source, format: format);
+      if (ctx.mounted) {
+        ScaffoldMessenger.of(ctx)
+            .showSnackBar(const SnackBar(content: Text('Lyrics uploaded.')));
+      }
     }),
+    const Text(
+      'TXT, LRC, SRT, VTT or TTML up to 128 KiB. Uploading replaces existing lyrics.',
+      style: _hint,
+    ),
     _Action('Delete track', Icons.delete_outline, () async {
       if (await _confirm(
         ctx,
@@ -438,181 +470,60 @@ Future<List<Track>?> _pickAlbumTracks(BuildContext context, List<Track> songs) {
   );
 }
 
-Widget _album(
-  MusicApi api,
-  int id,
-) => _Feed<Release>('Album details', () => api.release(id), (ctx, a, refresh) {
-  final private = a.tracks.where((t) => t.visibility == 'private').toList();
-  final scheduled = private.where((t) => t.scheduledAt != null).length;
-  final published = a.tracks.length - private.length;
-  final ready = private.every((t) => t.status == 'ready');
-  final scheduleActions = _schedule(
-    ctx,
-    api,
-    id,
-    refresh,
-    album: true,
-    pending: scheduled > 0,
-    ready: ready,
-  );
-  return [
-    _hero(
-      a.cover,
-      a.title,
-      a.date ?? 'No release date',
-      leading: _albumCover(api, a, 84),
-    ),
-    _Action(
-      'Edit album',
-      Icons.edit_outlined,
-      () => _albumForm(ctx, api, refresh, a),
-    ),
-    ValueListenableBuilder(
-      valueListenable: api.albumPreviews.pending,
-      builder: (_, pending, _) => _Action(
-        'Change album cover',
-        Icons.image_outlined,
-        () => _pickArt(api, album: id),
-        enabled: !pending.containsKey(id),
+Widget _album(MusicApi api, int id) => _Feed<Release>(
+  'Album details',
+  () => api.release(id),
+  (ctx, a, refresh) {
+    final private = a.tracks.where((t) => t.visibility == 'private').toList();
+    final scheduled = private.where((t) => t.scheduledAt != null).length;
+    final published = a.tracks.length - private.length;
+    final ready = private.every((t) => t.status == 'ready');
+    final scheduleActions = _schedule(
+      ctx,
+      api,
+      id,
+      refresh,
+      album: true,
+      pending: scheduled > 0,
+      ready: ready,
+    );
+    return [
+      _hero(
+        a.cover,
+        a.title,
+        a.date ?? 'No release date',
+        leading: _albumCover(api, a, 84),
       ),
-    ),
-    _gap,
-    Text('Tracks · ${a.tracks.length}', style: _subhead),
-    for (final (index, track) in a.tracks.indexed) ...[
-      if (index > 0) const Divider(height: 1, color: _line),
-      _songRow(ctx, api, track, refresh, compact: true),
-    ],
-    _Action('Add tracks', Icons.add, () async {
-      final songs = (await api.tracks())
-          .where((t) => t.albumId == null)
-          .toList();
-      if (!ctx.mounted) return;
-      if (songs.isEmpty) {
-        throw const FormatException(
-          'No singles available. Upload audio or move a track using Edit track.',
-        );
-      }
-      final selected = await _pickAlbumTracks(ctx, songs);
-      if (selected == null || selected.isEmpty || !ctx.mounted) return;
-      final scheduledCount = selected
-          .where((t) => t.scheduledAt != null)
-          .length;
-      if (scheduledCount > 0 &&
-          !await _confirm(
-            ctx,
-            'Move scheduled tracks?',
-            scheduledCount == 1
-                ? 'Adding these tracks cancels one release schedule.'
-                : 'Adding these tracks cancels $scheduledCount release schedules.',
-            'Move',
-          )) {
-        return;
-      }
-      var lastNumber = a.tracks.length;
-      for (final track in a.tracks) {
-        lastNumber = math.max(lastNumber, track.number ?? 0);
-      }
-      if (lastNumber + selected.length > 9999) {
-        throw const FormatException(
-          'Reorder the album or select fewer tracks. Track numbers cannot exceed 9999.',
-        );
-      }
-      var added = 0;
-      try {
-        for (final track in selected) {
-          await api.updateTrack(track.id, {
-            'album_id': id,
-            'track_number': lastNumber + added + 1,
-          });
-          added++;
-        }
-      } catch (error) {
-        throw FormatException(
-          'Added $added of ${selected.length} tracks. ${_message(error)}',
-        );
-      } finally {
-        if (ctx.mounted) refresh();
-      }
-    }),
-    if (a.tracks.length > 1)
-      _Action('Reorder tracks', Icons.swap_vert, () async {
-        final ordered = [...a.tracks];
-        final save = await showDialog<bool>(
-          context: ctx,
-          builder: (c) => StatefulBuilder(
-            builder: (c, update) => AlertDialog(
-              title: const Text('Reorder tracks'),
-              content: SizedBox(
-                width: 400,
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: ordered.length,
-                  itemBuilder: (_, i) => Row(
-                    children: [
-                      Expanded(child: Text('${i + 1}. ${ordered[i].title}')),
-                      for (final d in [-1, 1])
-                        IconButton(
-                          tooltip: d < 0 ? 'Move up' : 'Move down',
-                          icon: Icon(
-                            d < 0 ? Icons.arrow_upward : Icons.arrow_downward,
-                          ),
-                          onPressed: i + d < 0 || i + d >= ordered.length
-                              ? null
-                              : () => update(
-                                  () => ordered.insert(
-                                    i + d,
-                                    ordered.removeAt(i),
-                                  ),
-                                ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(c),
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(c, true),
-                  child: const Text('Save order'),
-                ),
-              ],
-            ),
-          ),
-        );
-        if (save == true) {
-          await api.reorder(id, ordered.map((t) => t.id).toList());
-          refresh();
-        }
-      }),
-    _gap,
-    const Text('Release status', style: _subhead),
-    if (a.tracks.isEmpty)
-      const Text('Add a track to release this album.', style: _hint)
-    else if (private.isEmpty)
-      const ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: Icon(Icons.check_circle, color: Color(0xff207443)),
-        title: Text('Published'),
-      )
-    else ...[
-      Text(
-        scheduled > 0
-            ? 'Scheduled · $scheduled of ${private.length} private tracks'
-            : published == 0
-            ? 'Private'
-            : 'Partially published',
-        style: _subhead,
-      ),
-      Text('$published of ${a.tracks.length} tracks published', style: _hint),
-      if (!ready)
-        const Text(
-          'All private tracks must be ready before you can release or schedule the album.',
-          style: _hint,
+      _gap,
+      const Text('Release status', style: _subhead),
+      if (a.tracks.isNotEmpty && private.isEmpty)
+        const ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(Icons.check_circle, color: Color(0xff207443)),
+          title: Text('Published'),
         )
-      else
+      else ...[
+        if (a.tracks.isEmpty)
+          const Text('Add a track to release this album.', style: _hint)
+        else ...[
+          Text(
+            scheduled > 0
+                ? 'Scheduled · $scheduled of ${private.length} private tracks'
+                : published == 0
+                ? 'Private'
+                : 'Partially published',
+            style: _subhead,
+          ),
+          Text(
+            '$published of ${a.tracks.length} tracks published',
+            style: _hint,
+          ),
+        ],
+        if (!ready)
+          const Text(
+            'All private tracks must be ready before you can release or schedule the album.',
+            style: _hint,
+          ),
         _Action(
           published == 0 ? 'Release album' : 'Release remaining tracks',
           Icons.public,
@@ -631,43 +542,161 @@ Widget _album(
             await api.publishAlbum(id, [for (final t in private) t.id]);
             if (ctx.mounted) refresh();
           },
+          enabled: private.isNotEmpty && ready,
           primary: true,
         ),
-      if (scheduled > 0)
-        ExpansionTile(
-          tilePadding: EdgeInsets.zero,
-          title: const Text('Manage schedule'),
-          expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-          children: scheduleActions,
-        )
-      else
-        ...scheduleActions,
-    ],
-    _gap,
-    _Action('Delete album', Icons.delete_outline, () async {
-      if (await _confirm(
-        ctx,
-        'Delete album?',
-        'Tracks become singles and keep their visibility. Pending schedules will be cleared.',
-        'Delete',
-      )) {
-        await api.removeAlbum(id);
-        if (ctx.mounted) Navigator.pop(ctx);
-      }
-    }, danger: true),
-    _gap,
-    const Row(
-      children: [
-        Expanded(child: Divider(color: _line)),
-        Padding(
-          padding: EdgeInsets.symmetric(horizontal: 12),
-          child: Text('End of album details', style: _hint),
-        ),
-        Expanded(child: Divider(color: _line)),
+        if (private.isNotEmpty && scheduled > 0)
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: const Text('Manage schedule'),
+            expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+            children: scheduleActions,
+          )
+        else if (private.isNotEmpty)
+          ...scheduleActions,
       ],
-    ),
-  ];
-}, poll: (a) => _nextCheck(a.tracks));
+      _gap,
+      _Action(
+        'Edit album',
+        Icons.edit_outlined,
+        () => _albumForm(ctx, api, refresh, a),
+      ),
+      ValueListenableBuilder(
+        valueListenable: api.albumPreviews.pending,
+        builder: (_, pending, _) => _Action(
+          'Change album cover',
+          Icons.image_outlined,
+          () => _pickArt(api, album: id),
+          enabled: !pending.containsKey(id),
+        ),
+      ),
+      _Action('Delete album', Icons.delete_outline, () async {
+        if (await _confirm(
+          ctx,
+          'Delete album?',
+          'Tracks become singles and keep their visibility. Pending schedules will be cleared.',
+          'Delete',
+        )) {
+          await api.removeAlbum(id);
+          if (ctx.mounted) Navigator.pop(ctx);
+        }
+      }, danger: true),
+      _gap,
+      Text('Tracks · ${a.tracks.length}', style: _subhead),
+      for (final (index, track) in a.tracks.indexed) ...[
+        if (index > 0) const Divider(height: 1, color: _line),
+        _songRow(ctx, api, track, refresh, compact: true),
+      ],
+      _Action('Add tracks', Icons.add, () async {
+        final songs = (await api.tracks())
+            .where((t) => t.albumId == null)
+            .toList();
+        if (!ctx.mounted) return;
+        if (songs.isEmpty) {
+          throw const FormatException(
+            'No singles available. Upload audio or move a track using Edit track.',
+          );
+        }
+        final selected = await _pickAlbumTracks(ctx, songs);
+        if (selected == null || selected.isEmpty || !ctx.mounted) return;
+        final scheduledCount = selected
+            .where((t) => t.scheduledAt != null)
+            .length;
+        if (scheduledCount > 0 &&
+            !await _confirm(
+              ctx,
+              'Move scheduled tracks?',
+              scheduledCount == 1
+                  ? 'Adding these tracks cancels one release schedule.'
+                  : 'Adding these tracks cancels $scheduledCount release schedules.',
+              'Move',
+            )) {
+          return;
+        }
+        var lastNumber = a.tracks.length;
+        for (final track in a.tracks) {
+          lastNumber = math.max(lastNumber, track.number ?? 0);
+        }
+        if (lastNumber + selected.length > 9999) {
+          throw const FormatException(
+            'Reorder the album or select fewer tracks. Track numbers cannot exceed 9999.',
+          );
+        }
+        var added = 0;
+        try {
+          for (final track in selected) {
+            await api.updateTrack(track.id, {
+              'album_id': id,
+              'track_number': lastNumber + added + 1,
+            });
+            added++;
+          }
+        } catch (error) {
+          throw FormatException(
+            'Added $added of ${selected.length} tracks. ${_message(error)}',
+          );
+        } finally {
+          if (ctx.mounted) refresh();
+        }
+      }),
+      if (a.tracks.length > 1)
+        _Action('Reorder tracks', Icons.swap_vert, () async {
+          final ordered = [...a.tracks];
+          final save = await showDialog<bool>(
+            context: ctx,
+            builder: (c) => StatefulBuilder(
+              builder: (c, update) => AlertDialog(
+                title: const Text('Reorder tracks'),
+                content: SizedBox(
+                  width: 400,
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: ordered.length,
+                    itemBuilder: (_, i) => Row(
+                      children: [
+                        Expanded(child: Text('${i + 1}. ${ordered[i].title}')),
+                        for (final d in [-1, 1])
+                          IconButton(
+                            tooltip: d < 0 ? 'Move up' : 'Move down',
+                            icon: Icon(
+                              d < 0 ? Icons.arrow_upward : Icons.arrow_downward,
+                            ),
+                            onPressed: i + d < 0 || i + d >= ordered.length
+                                ? null
+                                : () => update(
+                                    () => ordered.insert(
+                                      i + d,
+                                      ordered.removeAt(i),
+                                    ),
+                                  ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(c),
+                    child: const Text('Cancel'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(c, true),
+                    child: const Text('Save order'),
+                  ),
+                ],
+              ),
+            ),
+          );
+          if (save == true) {
+            await api.reorder(id, ordered.map((t) => t.id).toList());
+            refresh();
+          }
+        }),
+    ];
+  },
+  showRefresh: false,
+  poll: (a) => _nextCheck(a.tracks),
+);
 
 List<Widget> _schedule(
   BuildContext ctx,
@@ -792,132 +821,150 @@ Future<void> _edit(
   Map<String, String> values,
   Future<void> Function(Map<String, String>, int?) save,
   VoidCallback refresh, {
+  bool fullScreen = false,
   List<Release>? albums,
   int? album,
 }) async {
   bool busy = false;
   String? error;
   final original = album;
-  final changed = await showDialog<bool>(
-    context: context,
-    barrierDismissible: false,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, update) => PopScope(
-        canPop: !busy,
-        child: AlertDialog(
-          title: Text(title),
-          scrollable: true,
-          content: SizedBox(
-            width: 400,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final key in values.keys) ...[
-                  if (key == 'Track number' && albums != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 14),
-                      child: DropdownButtonFormField<int>(
-                        initialValue: album ?? 0,
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'Album'),
-                        items: [
-                          const DropdownMenuItem(
-                            value: 0,
-                            child: Text('Single'),
-                          ),
-                          for (final a in albums)
-                            DropdownMenuItem(
-                              value: a.id,
-                              child: Text(
-                                a.title,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                        ],
-                        onChanged: busy
-                            ? null
-                            : (id) => update(() => album = id == 0 ? null : id),
+  Widget editor(BuildContext context) => StatefulBuilder(
+    builder: (ctx, update) {
+      final fields = Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final key in values.keys) ...[
+            if (key == 'Track number' && albums != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 14),
+                child: DropdownButtonFormField<int>(
+                  initialValue: album ?? 0,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Album'),
+                  items: [
+                    const DropdownMenuItem(value: 0, child: Text('Single')),
+                    for (final a in albums)
+                      DropdownMenuItem(
+                        value: a.id,
+                        child: Text(a.title, overflow: TextOverflow.ellipsis),
                       ),
-                    ),
-                  if (key == 'Release date')
-                    Padding(
-                      padding: const EdgeInsets.only(top: 14),
-                      child: _ReleaseDateField(
-                        values[key]!,
-                        busy
-                            ? null
-                            : (date) => update(() {
-                                values[key] = date;
-                                error = null;
-                              }),
-                      ),
-                    )
-                  else if (key != 'Track number' || album != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 14),
-                      child: TextFormField(
-                        key: ValueKey(key),
-                        initialValue: values[key],
-                        enabled: !busy,
-                        keyboardType: key == 'Lyrics'
-                            ? TextInputType.multiline
-                            : key == 'Track number'
-                            ? TextInputType.number
-                            : TextInputType.text,
-                        maxLines: key == 'Lyrics'
-                            ? 10
-                            : key == 'Bio' || key == 'Description'
-                            ? 4
-                            : 1,
-                        decoration: InputDecoration(labelText: key),
-                        onChanged: (v) => values[key] = v.trim(),
-                      ),
-                    ),
-                ],
-                if (values.containsKey('Lyrics'))
-                  const _Notice(
-                    'Paste plain lyrics or one timed line per row, in order. Example\n[00:05.20] First line\n[00:09.50] Next line',
-                  ),
-                if (values.containsKey('Release date'))
-                  const _Notice('This date does not schedule publication.'),
-                if (album != original)
-                  const _Notice('Changing albums clears the track’s schedule.'),
-                if (error != null) _Notice(error!, isError: true),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: busy ? null : () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: busy
-                  ? null
-                  : () async {
-                      update(() {
-                        busy = true;
-                        error = null;
-                      });
-                      try {
-                        await save(values, album);
-                        if (ctx.mounted) Navigator.pop(ctx, true);
-                      } catch (e) {
-                        if (ctx.mounted) {
-                          update(() {
-                            error = _message(e);
-                            busy = false;
-                          });
-                        }
-                      }
-                    },
-              child: const Text('Save'),
-            ),
+                  ],
+                  onChanged: busy
+                      ? null
+                      : (id) => update(() => album = id == 0 ? null : id),
+                ),
+              ),
+            if (key == 'Release date')
+              Padding(
+                padding: const EdgeInsets.only(top: 14),
+                child: _ReleaseDateField(
+                  values[key]!,
+                  busy
+                      ? null
+                      : (date) => update(() {
+                          values[key] = date;
+                          error = null;
+                        }),
+                ),
+              )
+            else if (key != 'Track number' || album != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 14),
+                child: TextFormField(
+                  key: ValueKey(key),
+                  initialValue: values[key],
+                  enabled: !busy,
+                  keyboardType: key == 'Track number'
+                      ? TextInputType.number
+                      : TextInputType.text,
+                  maxLines: key == 'Bio' || key == 'Description' ? 4 : 1,
+                  decoration: InputDecoration(labelText: key),
+                  onChanged: (v) => values[key] = v.trim(),
+                ),
+              ),
           ],
-        ),
-      ),
-    ),
+          if (values.containsKey('Release date'))
+            const _Notice('This date does not schedule publication.'),
+          if (album != original)
+            const _Notice('Changing albums clears the track’s schedule.'),
+          if (error != null) _Notice(error!, isError: true),
+        ],
+      );
+      final saveButton = FilledButton(
+        onPressed: busy
+            ? null
+            : () async {
+                update(() {
+                  busy = true;
+                  error = null;
+                });
+                try {
+                  await save(values, album);
+                  if (ctx.mounted) Navigator.pop(ctx, true);
+                } catch (e) {
+                  if (ctx.mounted) {
+                    update(() {
+                      error = _message(e);
+                      busy = false;
+                    });
+                  }
+                }
+              },
+        child: const Text('Save'),
+      );
+      return PopScope(
+        canPop: !busy,
+        child: fullScreen
+            ? Scaffold(
+                appBar: AppBar(
+                  title: Text(title),
+                  actions: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 16),
+                      child: saveButton,
+                    ),
+                  ],
+                ),
+                body: SafeArea(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 32),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 560),
+                        child: fields,
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            : AlertDialog(
+                title: Text(title),
+                scrollable: true,
+                content: SizedBox(width: 400, child: fields),
+                actions: [
+                  TextButton(
+                    onPressed: busy ? null : () => Navigator.pop(ctx),
+                    child: const Text('Cancel'),
+                  ),
+                  saveButton,
+                ],
+              ),
+      );
+    },
   );
+  final theme = Theme.of(context);
+  final changed = fullScreen
+      ? await Navigator.push<bool>(
+          context,
+          MaterialPageRoute<bool>(
+            builder: (ctx) => Theme(data: theme, child: editor(ctx)),
+          ),
+        )
+      : await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: editor,
+        );
   if (changed == true) refresh();
 }
 

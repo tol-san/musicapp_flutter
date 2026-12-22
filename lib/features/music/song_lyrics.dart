@@ -1,4 +1,4 @@
-typedef LyricCue = ({int startMs, String text});
+typedef LyricCue = ({int startMs, int? endMs, String text});
 
 class SongLyrics {
   const SongLyrics(this.text, [this.lines = const []]);
@@ -13,7 +13,12 @@ class SongLyrics {
         if (ms < 0 || (cues.isNotEmpty && ms <= cues.last.startMs)) {
           return SongLyrics(text);
         }
-        cues.add((startMs: ms, text: line));
+        final end = item['end_ms'];
+        cues.add((
+          startMs: ms,
+          endMs: end is int && end > ms ? end : null,
+          text: line,
+        ));
       } else {
         return SongLyrics(text);
       }
@@ -32,6 +37,8 @@ class SongLyrics {
         hi = mid;
       }
     }
-    return lo - 1;
+    if (lo == 0) return -1;
+    final end = lines[lo - 1].endMs;
+    return end != null && positionMs >= end ? -1 : lo - 1;
   }
 }

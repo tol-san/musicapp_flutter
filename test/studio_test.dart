@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +10,35 @@ import 'package:musicapp_flutter/features/auth/data/user.dart';
 import 'package:musicapp_flutter/features/auth/state/auth_controller.dart';
 import 'package:musicapp_flutter/features/music/music_api.dart';
 import 'package:musicapp_flutter/features/music/studio_page.dart';
+
+final class _LyricsFile extends PlatformFile {
+  _LyricsFile(this.name, this.text);
+  @override
+  final String name;
+  final String text;
+  @override
+  Stream<Uint8List> readAsByteStream() => Stream.value(utf8.encode(text));
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _LyricsPicker extends FilePickerPlatform {
+  PlatformFile? selection;
+  @override
+  Future<PlatformFile?> pickFile({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    int compressionQuality = 0,
+    AndroidOptions androidOptions = const AndroidOptions(),
+    DarwinOptions darwinOptions = const DarwinOptions(),
+    WindowsOptions windowsOptions = const WindowsOptions(),
+    LinuxOptions linuxOptions = const LinuxOptions(),
+    WebOptions webOptions = const WebOptions(),
+  }) async => selection;
+}
 
 class _Auth extends AuthController {
   @override
@@ -73,10 +103,9 @@ void main() {
     },
   );
 
-  for (final mixed in [false, true]) {
-    testWidgets('release album with previously published tracks: $mixed', (
-      tester,
-    ) async {
+  for (final state in ['empty', 'processing', 'private', 'mixed']) {
+    final mixed = state == 'mixed';
+    testWidgets('album release controls: $state', (tester) async {
       final dio = Dio();
       final tracks = [
         for (final id in [1, 2])
@@ -92,6 +121,8 @@ void main() {
                   .toIso8601String(),
           },
       ];
+      if (state == 'empty') tracks.clear();
+      if (state == 'processing') tracks.first['status'] = 'processing';
       final album = {'id': 7, 'title': 'Daybreak'};
       final releases = <Object?>[];
       dio.interceptors.add(
@@ -134,10 +165,43 @@ void main() {
       await tap('Music');
       await tap('Releases');
       await tap('Daybreak');
+      expect(find.byTooltip('Refresh'), findsNothing);
       final action = mixed ? 'Release remaining tracks' : 'Release album';
+      expect(find.text(action).hitTestable(), findsOneWidget);
+      if (state == 'empty' || state == 'processing') {
+        expect(
+          find.textContaining(
+            state == 'empty'
+                ? 'Add a track to release'
+                : 'All private tracks must be ready',
+          ),
+          findsOneWidget,
+        );
+        await tap(action);
+        expect(find.text('Release album now?'), findsNothing);
+        expect(find.text('Schedule release'), findsNothing);
+        expect(releases, isEmpty);
+        await tester.pumpWidget(const SizedBox());
+        return;
+      }
+      await tester.scrollUntilVisible(
+        find.textContaining('Tracks ·'),
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      final deleteY = tester.getTopLeft(find.text('Delete album')).dy;
+      expect(
+        deleteY,
+        greaterThan(tester.getTopLeft(find.text('Change album cover')).dy),
+      );
+      expect(
+        deleteY,
+        lessThan(tester.getTopLeft(find.textContaining('Tracks ·')).dy),
+      );
       await tester.scrollUntilVisible(
         find.text(mixed ? "Manage schedule" : action),
-        160,
+        -120,
         scrollable: find.byType(Scrollable).first,
       );
       await tester.pumpAndSettle();
@@ -145,6 +209,12 @@ void main() {
         await tap('Manage schedule');
         expect(find.text('Cancel schedule'), findsOneWidget);
       }
+      await tester.scrollUntilVisible(
+        find.text(action),
+        -120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       await tap(action);
       await tap('Cancel');
       expect(releases, isEmpty);
@@ -212,7 +282,6 @@ void main() {
                 {...song, 'id': 6, 'title': 'Failed', 'status': 'failed'},
               ],
               '/tracks/3' => song,
-              '/me/tracks/3/lyrics' => {'lyrics': 'Original'},
               '/tracks/3/cover' => {
                 'cover_url': song['cover_url'] =
                     'https://media.example/artwork/song.jpg',
@@ -334,20 +403,60 @@ void main() {
       expect(requests.last.path, '/tracks/3/cover');
       expect(requests.last.method, 'PUT');
       expect(preview, findsOneWidget);
-      await tap('Edit lyrics');
-      final editor = find.byKey(const ValueKey('Lyrics'));
-      expect(find.text('Original'), findsOneWidget);
-      const source = '[00:00.50] First\n[00:04.25] Second';
-      await tester.enterText(editor, source);
+      await tap('Edit track');
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.widgetWithText(AppBar, 'Edit track'), findsOneWidget);
+      final titleField = find.byKey(const ValueKey('Title'));
+      await tester.enterText(titleField, 'Discard this');
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(
+        requests.where((r) => r.method == 'PATCH' && r.path == '/tracks/3'),
+        isEmpty,
+      );
+      await tap('Edit track');
+      expect(find.text('First light'), findsOneWidget);
+      await tester.enterText(titleField, 'New title');
       await tap('Save');
       expect(
         requests
-            .firstWhere(
-              (r) => r.path == '/me/tracks/3/lyrics' && r.method == 'PUT',
-            )
-            .data,
-        {'lyrics': source},
+            .singleWhere((r) => r.method == 'PATCH' && r.path == '/tracks/3')
+            .data['title'],
+        'New title',
       );
+      final previousPicker = FilePickerPlatform.instance;
+      final picker = _LyricsPicker();
+      FilePickerPlatform.instance = picker;
+      addTearDown(() => FilePickerPlatform.instance = previousPicker);
+      final uploads = requests.where((r) => r.path == '/me/tracks/3/lyrics');
+      await tap('Upload lyrics');
+      expect(uploads, isEmpty);
+      picker.selection = _LyricsFile('audio.mp3', 'invalid');
+      await tap('Upload lyrics');
+      expect(
+        find.text('Choose a TXT, LRC, SRT, VTT or TTML file.'),
+        findsOneWidget,
+      );
+      expect(uploads, isEmpty);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      const source = '[00:00.50] First\n[00:04.25] Second';
+      picker.selection = _LyricsFile('song.LRC', source);
+      await tap('Upload lyrics');
+      expect(uploads.single.method, 'PUT');
+      expect(uploads.single.data, {'lyrics': source, 'format': 'lrc'});
+      expect(find.text('Lyrics uploaded.'), findsOneWidget);
+      for (final file in {
+        'txt': 'First\nSecond',
+        'srt': '1\n00:00:01,000 --> 00:00:02,000\nFirst',
+        'vtt': 'WEBVTT\n\n00:01.000 --> 00:02.000\nFirst',
+        'ttml': '<tt><body><p begin="1s">First</p></body></tt>',
+      }.entries) {
+        picker.selection = _LyricsFile('song.${file.key}', file.value);
+        await tap('Upload lyrics');
+        expect(uploads.last.data, {'lyrics': file.value, 'format': file.key});
+      }
+      expect(uploads.length, 5);
       await tap('Schedule release');
       await tap('OK');
       await tap('OK');
@@ -398,6 +507,12 @@ void main() {
       expect(defaultAlbum, findsOneWidget);
       await tap('Daybreak');
       expect(defaultAlbum, findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Add tracks'),
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       final albumTitle = tester.widget<Text>(find.text('Moonrise'));
       expect(albumTitle.maxLines, 1);
       expect(albumTitle.style?.fontSize, 13);
@@ -425,6 +540,12 @@ void main() {
       expect(requests.last.path, '/albums/7/cover');
       expect(preview, findsNWidgets(2));
       expect(defaultAlbum, findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('Reorder tracks'),
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       await tap('Reorder tracks');
       await tester.tap(find.byTooltip('Move down').first);
       await tester.pumpAndSettle();
@@ -432,15 +553,6 @@ void main() {
       expect(requests.firstWhere((r) => r.path == '/albums/7/order').data, {
         'track_ids': [4, 3],
       });
-      final end = find.text('End of album details');
-      await tester.scrollUntilVisible(
-        end,
-        150,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.pumpAndSettle();
-      expect(end.hitTestable(), findsOneWidget);
-      expect(find.text('Delete album').hitTestable(), findsOneWidget);
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(preview, findsOneWidget);

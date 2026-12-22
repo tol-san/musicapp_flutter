@@ -245,11 +245,15 @@ class MusicApi {
     }
   }
 
-  Future<String> lyricSource(int id) async =>
-      (await api.get<Json>('/me/tracks/$id/lyrics')).data!['lyrics'] as String;
-
-  Future<void> saveLyrics(int id, String source) async {
-    await api.put('/me/tracks/$id/lyrics', data: {'lyrics': source});
+  Future<void> saveLyrics(
+    int id,
+    String source, {
+    required String format,
+  }) async {
+    await api.put(
+      '/me/tracks/$id/lyrics',
+      data: {'lyrics': source, 'format': format},
+    );
     await _cache?.remove('timed-lyrics/$id');
   }
 
