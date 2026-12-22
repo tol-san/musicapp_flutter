@@ -179,15 +179,41 @@ class _Player extends ChangeNotifier {
     );
   }
 
-  // Keep the catalog untouched. A manual edit makes the visible order explicit.
+  // Keep the selected track first and avoid leaving the same track up next.
+  void _shuffleFrom(int selected) {
+    final order = _albumOrder ?? List.generate(queue.length, (i) => i);
+    final start = order.indexOf(selected);
+    if (start < 0) return;
+    final upcoming = [...order.skip(start + 1), ...order.take(start)];
+    if (upcoming.length > 1) {
+      final next = upcoming.first;
+      upcoming.shuffle();
+      if (upcoming.first == next) {
+        final other = upcoming.indexWhere((i) => i != next);
+        if (other != -1) {
+          upcoming[0] = upcoming[other];
+          upcoming[other] = next;
+        }
+      }
+    }
+    _shuffled = [selected, ...upcoming];
+  }
+
+  // Reordering affects the visible queue. Removals also apply after unshuffling.
   void editQueue(int from, int? to) {
     if (busy || from <= 0 || from >= orderLength) return;
     final order = queueFromCurrent;
     final song = order.removeAt(from);
     if (to != null) order.insert(to, song);
-    _albumOrder = order;
-    shuffle = false;
-    _shuffled = null;
+    if (shuffle) {
+      _shuffled = order;
+      if (to == null) {
+        _albumOrder ??= List.generate(queue.length, (i) => i);
+        _albumOrder!.remove(song);
+      }
+    } else {
+      _albumOrder = order;
+    }
     _updatePrefetch();
     notifyListeners();
   }
@@ -318,10 +344,11 @@ class _Player extends ChangeNotifier {
     ];
     albumId = id;
     collectionTitle = title;
-    shuffle = shuffled;
-    _shuffled = shuffled ? (List<int>.of(_albumOrder!)..shuffle()) : null;
+    shuffle = shuffled || shuffle;
+    _shuffled = null;
     repeat = false;
-    select(atPosition(shuffled ? 0 : start));
+    final first = shuffled ? math.Random().nextInt(songs.length) : start;
+    select(_albumOrder![first]);
   }
 
   void leaveAlbum() {
@@ -329,7 +356,6 @@ class _Player extends ChangeNotifier {
     _albumOrder = null;
     albumId = null;
     collectionTitle = null;
-    shuffle = false;
     _shuffled = null;
   }
 
@@ -443,17 +469,16 @@ class _Player extends ChangeNotifier {
       : math.max(1, tracks[index].seconds ?? 1);
   bool get liked => favorites.contains(index);
   void toggleShuffle() {
-    if (orderLength < 2 || busy) return;
+    if (!shuffle && orderLength < 2) return;
     shuffle = !shuffle;
     if (shuffle) {
-      final upcoming = queueFromCurrent..removeAt(0);
-      upcoming.shuffle();
-      _shuffled = [index, ...upcoming];
+      _shuffleFrom(_cursor);
     } else {
       _shuffled = null;
     }
     _updatePrefetch();
     notifyListeners();
+    unawaited(checkpoint());
   }
 
   void toggleRepeat() {
@@ -838,6 +863,8 @@ class _Player extends ChangeNotifier {
     bool current() => !disposed && ticket == generation;
     final target = value % queue.length;
     _pendingIndex = target;
+    // A new collection or Home/Search selection retains the shuffle setting.
+    if (shuffle && _shuffled == null) _shuffleFrom(target);
     _retryIndex = null;
     _seeking = false;
     _queuedSeek = null;

@@ -212,7 +212,7 @@ class _AlbumPageState extends State<_AlbumPage> {
               foregroundColor: active && player.shuffle ? _musicAccent : _white,
               padding: const EdgeInsets.symmetric(horizontal: 8),
             ),
-            onPressed: disabled || songs.length < 2
+            onPressed: (!active && disabled) || songs.length < 2
                 ? null
                 : () {
                     if (active) {

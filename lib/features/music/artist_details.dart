@@ -610,7 +610,7 @@ class _ArtistDetailsState extends State<_ArtistDetails> {
                 const Spacer(),
                 IconButton(
                   tooltip: 'Shuffle',
-                  onPressed: disabled || list.length < 2
+                  onPressed: (!active && disabled) || list.length < 2
                       ? null
                       : () {
                           if (active) {
