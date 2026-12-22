@@ -207,8 +207,8 @@ class _PlayerFront extends StatelessWidget {
                     final line = lyrics!.lineAt((pos * 1000).round());
                     return InkWell(
                       onTap: showLyrics,
-                      child: Align(
-                        alignment: Alignment.centerLeft,
+                      child: _PlayerTextSwitcher(
+                        line,
                         child: Text(
                           line < 0 ? '♪' : lyrics!.lines[line].text,
                           maxLines: 1,
@@ -234,7 +234,7 @@ class _PlayerFront extends StatelessWidget {
               child: Row(
                 children: [
                   Expanded(
-                    child: _SongDetails(
+                    child: _PlayerTextSwitcher(
                       player.index,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -472,14 +472,14 @@ class _PlayerArtwork extends StatefulWidget {
   State<_PlayerArtwork> createState() => _PlayerArtworkState();
 }
 
+ImageProvider _playerImage(String art) =>
+    art.startsWith('https://') || art.startsWith('http://')
+    ? CachedNetworkImageProvider(art, cacheManager: coverCache)
+    : AssetImage('assets/images/home/$art.jpg');
+
 class _PlayerArtworkState extends State<_PlayerArtwork> {
   late String _visible = widget.art;
   String? _previous;
-
-  ImageProvider _image(String art) =>
-      art.startsWith('https://') || art.startsWith('http://')
-      ? CachedNetworkImageProvider(art, cacheManager: coverCache)
-      : AssetImage('assets/images/home/$art.jpg');
 
   @override
   void didUpdateWidget(_PlayerArtwork oldWidget) {
@@ -490,7 +490,11 @@ class _PlayerArtworkState extends State<_PlayerArtwork> {
   Future<void> _prepare(String art) async {
     if (_visible == art) return;
     var failed = false;
-    await precacheImage(_image(art), context, onError: (_, _) => failed = true);
+    await precacheImage(
+      _playerImage(art),
+      context,
+      onError: (_, _) => failed = true,
+    );
     if (!mounted || widget.art != art) return;
     setState(() {
       _previous = _visible;
@@ -499,7 +503,7 @@ class _PlayerArtworkState extends State<_PlayerArtwork> {
   }
 
   Widget _picture(String art) => Image(
-    image: _image(art),
+    image: _playerImage(art),
     // Keep the disc opaque while the cover loads in the overlay.
     frameBuilder: (_, child, frame, _) =>
         frame == null && art != 'vinyl' ? _cover('vinyl') : child,
@@ -532,8 +536,8 @@ class _PlayerArtworkState extends State<_PlayerArtwork> {
   }
 }
 
-class _SongDetails extends StatelessWidget {
-  const _SongDetails(this.index, {required this.child});
+class _PlayerTextSwitcher extends StatelessWidget {
+  const _PlayerTextSwitcher(this.index, {required this.child});
   final int index;
   final Widget child;
 

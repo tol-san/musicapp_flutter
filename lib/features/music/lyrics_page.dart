@@ -8,9 +8,9 @@ const _nextSurface = Color(0xb52d3444);
 const _descriptionSurface = Color(0xb53e303b);
 const _words = TextStyle(
   color: _white,
-  fontSize: 16,
-  height: 1.5,
-  fontWeight: FontWeight.w500,
+  fontSize: 22,
+  height: 1.45,
+  fontWeight: FontWeight.w700,
 );
 const _sectionTitle = TextStyle(fontSize: 20, height: 1.3, fontWeight: _bold);
 
@@ -45,15 +45,34 @@ class _SongInfoState extends State<_SongInfo> {
   _Player get player => widget.player;
   Track? get song => player.api == null ? null : player.tracks[player.index];
   late Future<SongLyrics?> lyrics = _readLyrics();
-  bool expanded = false, bottom = false, vinyl = true;
+  bool expanded = false, vinyl = true;
   final scroll = ScrollController();
+  Color lyricsTint = _lyricsSurface;
+
+  Future<void> _matchCover(String art) async {
+    try {
+      final scheme = await ColorScheme.fromImageProvider(
+        provider: _playerImage(art),
+      );
+      if (!mounted || player.track.$1 != art) return;
+      // Keep even bright covers dark enough for secondary lyrics.
+      setState(() {
+        lyricsTint = Color.lerp(scheme.primary, _musicBackground, .62)!;
+      });
+    } catch (_) {
+      // Keep the dark fallback if the artwork is unavailable.
+    }
+  }
+
   Future<SongLyrics?> _readLyrics() async {
+    final art = player.track.$1;
     final data = await player.api?.lyrics(song!.id);
     if (data == null ||
         (data.text.trim().isEmpty &&
             !data.lines.any((line) => line.text.trim().isNotEmpty))) {
       return null;
     }
+    if (mounted && player.track.$1 == art) unawaited(_matchCover(art));
     return data;
   }
 
@@ -61,9 +80,9 @@ class _SongInfoState extends State<_SongInfo> {
   void didUpdateWidget(_SongInfo oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.index != widget.index) {
+      lyricsTint = _lyricsSurface;
       lyrics = _readLyrics();
       expanded = false;
-      bottom = false;
     }
   }
 
@@ -89,10 +108,9 @@ class _SongInfoState extends State<_SongInfo> {
 
   void collapse() => setState(() {
     expanded = false;
-    bottom = false;
   });
 
-  Widget compactBar({bool reader = false}) {
+  Widget compactBar() {
     final (_, title, artist) = player.track;
     return Material(
       key: const ValueKey('compact-player'),
@@ -105,21 +123,17 @@ class _SongInfoState extends State<_SongInfo> {
             child: Row(
               children: [
                 IconButton(
-                  tooltip: reader ? 'Back to song' : 'Back to top',
-                  onPressed: reader ? collapse : () => moveTo(0),
-                  icon: Icon(
-                    reader
-                        ? Icons.keyboard_arrow_down_rounded
-                        : Icons.keyboard_arrow_up_rounded,
-                  ),
+                  tooltip: 'Back to top',
+                  onPressed: () => moveTo(0),
+                  icon: Icon(Icons.keyboard_arrow_up_rounded),
                 ),
                 Expanded(
                   child: InkWell(
-                    onTap: reader ? collapse : () => moveTo(0),
+                    onTap: () => moveTo(0),
                     child: _Labels(title, artist),
                   ),
                 ),
-                if (!reader) _LikeButton(player),
+                _LikeButton(player),
                 _Control(
                   player.playing ? 'Pause' : 'Play',
                   player.playing
@@ -132,18 +146,15 @@ class _SongInfoState extends State<_SongInfo> {
               ],
             ),
           ),
-          if (reader)
-            _SongProgress(player, true)
-          else
-            ValueListenableBuilder(
-              valueListenable: player.progress,
-              builder: (_, pos, _) => LinearProgressIndicator(
-                value: (pos / player.duration).clamp(0.0, 1.0),
-                minHeight: 2,
-                color: _white,
-                backgroundColor: Colors.white24,
-              ),
+          ValueListenableBuilder(
+            valueListenable: player.progress,
+            builder: (_, pos, _) => LinearProgressIndicator(
+              value: (pos / player.duration).clamp(0.0, 1.0),
+              minHeight: 2,
+              color: _white,
+              backgroundColor: Colors.white24,
             ),
+          ),
         ],
       ),
     );
@@ -253,11 +264,11 @@ class _SongInfoState extends State<_SongInfo> {
                     ),
                     if (reading)
                       ColoredBox(
-                        color: _lyricsSurface,
+                        color: lyricsTint,
                         child: SafeArea(
                           child: Column(
                             children: [
-                              compactBar(reader: true),
+                              _readerHeader(),
                               Expanded(child: _reader(text)),
                             ],
                           ),
@@ -273,108 +284,171 @@ class _SongInfoState extends State<_SongInfo> {
     );
   }
 
-  Widget _fade(Widget child, {bool finished = false}) => ShaderMask(
-    blendMode: BlendMode.dstIn,
-    shaderCallback: (rect) => LinearGradient(
-      begin: Alignment.topCenter,
-      end: Alignment.bottomCenter,
-      colors: [_white, _white, finished ? _white : const Color(0x18ffffff)],
-      stops: const [0, .55, 1],
-    ).createShader(rect),
-    child: child,
-  );
+  Widget _readerHeader() {
+    final (_, title, artist) = player.track;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+      child: Row(
+        children: [
+          IconButton(
+            tooltip: 'Collapse lyrics',
+            onPressed: collapse,
+            icon: const Icon(Icons.keyboard_arrow_down_rounded, color: _white),
+          ),
+          Expanded(
+            child: Column(
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: _white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  artist,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: _white, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          _LikeButton(player),
+        ],
+      ),
+    );
+  }
 
   Widget _preview(SongLyrics text) => Material(
-    color: _lyricsSurface.withValues(alpha: .82),
-    borderRadius: BorderRadius.circular(11),
+    color: lyricsTint,
+    borderRadius: BorderRadius.circular(16),
     clipBehavior: Clip.antiAlias,
     child: InkWell(
       onTap: () => setState(() => expanded = true),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(19, 21, 19, 0),
+        padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
               children: [
-                const Expanded(child: Text('Lyrics', style: _sectionTitle)),
-                const Icon(Icons.open_in_full_rounded, color: _white, size: 20),
+                const Expanded(
+                  child: Text(
+                    'Lyrics',
+                    style: TextStyle(
+                      color: _white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Share song',
+                  onPressed: () => _shareSong(context, player),
+                  icon: const CircleAvatar(
+                    radius: 16,
+                    backgroundColor: Colors.black26,
+                    child: Icon(Icons.share_outlined, color: _white, size: 17),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Open full lyrics',
+                  onPressed: () => setState(() => expanded = true),
+                  icon: const CircleAvatar(
+                    radius: 16,
+                    backgroundColor: Colors.black26,
+                    child: Icon(
+                      Icons.open_in_full_rounded,
+                      color: _white,
+                      size: 16,
+                    ),
+                  ),
+                ),
               ],
             ),
-            const SizedBox(height: 18),
-            Semantics(
-              button: true,
-              label: 'Open full lyrics',
-              child: SizedBox(
-                height: 194,
-                child: text.lines.isNotEmpty
-                    ? _TimedLyrics(player, text, preview: true)
-                    : _fade(
-                        Text(
-                          text.text,
-                          style: _words,
-                          maxLines: 9,
-                          overflow: TextOverflow.clip,
-                        ),
-                      ),
-              ),
-            ),
+            SizedBox(height: 268, child: _lyricArea(text, preview: true)),
           ],
         ),
       ),
     ),
   );
 
+  Widget _lyricArea(SongLyrics text, {bool preview = false}) => ShaderMask(
+    blendMode: BlendMode.dstIn,
+    shaderCallback: (rect) {
+      final edge = math.min(.12, 30 / rect.height);
+      return LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: const [Colors.transparent, _white, _white, Colors.transparent],
+        stops: [0, edge, 1 - edge, 1],
+      ).createShader(rect);
+    },
+    child: text.lines.isNotEmpty
+        ? _TimedLyrics(player, text, preview: preview)
+        : SingleChildScrollView(
+            physics: preview ? const NeverScrollableScrollPhysics() : null,
+            padding: EdgeInsets.symmetric(
+              horizontal: preview ? 0 : 16,
+              vertical: 32,
+            ),
+            child: Text(text.text, style: _words),
+          ),
+  );
+
   Widget _reader(SongLyrics text) => Column(
     children: [
-      Expanded(
-        child: text.lines.isNotEmpty
-            ? _TimedLyrics(player, text)
-            : NotificationListener<Notification>(
-                onNotification: (event) {
-                  final metrics = switch (event) {
-                    ScrollUpdateNotification n => n.metrics,
-                    ScrollMetricsNotification n => n.metrics,
-                    _ => null,
-                  };
-                  if (metrics == null) return false;
-                  final end = metrics.extentAfter < 12;
-                  if (bottom != end) setState(() => bottom = end);
-                  return false;
-                },
-                child: _fade(
-                  SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(20, 34, 20, 32),
-                    child: SizedBox(
-                      width: double.infinity,
-                      child: Text(text.text, style: _words),
-                    ),
-                  ),
-                  finished: bottom,
+      Expanded(child: _lyricArea(text)),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+        child: Column(
+          children: [
+            _SongProgress(player, true),
+            ValueListenableBuilder(
+              valueListenable: player.progress,
+              builder: (_, position, _) => DefaultTextStyle(
+                style: const TextStyle(color: Colors.white70, fontSize: 12),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(_time(position.floor())),
+                    Text(_time(player.duration)),
+                  ],
                 ),
               ),
-      ),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(12, 6, 10, 10),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            IconButton(
-              tooltip: 'Collapse lyrics',
-              onPressed: collapse,
-              icon: const CircleAvatar(
-                radius: 16,
-                backgroundColor: Colors.white24,
-                child: Icon(Icons.keyboard_arrow_down_rounded, color: _white),
-              ),
             ),
-            Builder(
-              builder: (context) => IconButton(
-                tooltip: 'Share song',
-                color: _white,
-                onPressed: () => _shareSong(context, player),
-                icon: const Icon(Icons.ios_share_rounded),
-              ),
+            Row(
+              children: [
+                const SizedBox(width: 48),
+                const Spacer(),
+                IconButton.filled(
+                  tooltip: player.playing ? 'Pause' : 'Play',
+                  onPressed: player.togglePlaying,
+                  style: IconButton.styleFrom(
+                    backgroundColor: _white,
+                    foregroundColor: _musicBackground,
+                    fixedSize: const Size.square(64),
+                    padding: EdgeInsets.zero,
+                  ),
+                  iconSize: 40,
+                  icon: Icon(
+                    player.playing
+                        ? Icons.pause_rounded
+                        : Icons.play_arrow_rounded,
+                  ),
+                ),
+                const Spacer(),
+                IconButton(
+                  tooltip: 'Share song',
+                  color: _white,
+                  onPressed: () => _shareSong(context, player),
+                  icon: const Icon(Icons.share_outlined),
+                ),
+              ],
             ),
           ],
         ),
@@ -600,7 +674,7 @@ class _SongProgress extends StatelessWidget {
         trackHeight: 2.5,
         activeTrackColor: expanded ? _white : const Color(0xff325775),
         inactiveTrackColor: expanded ? Colors.white38 : const Color(0xffb1c4d1),
-        thumbShape: SliderComponentShape.noThumb,
+        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 4),
         overlayShape: SliderComponentShape.noOverlay,
         trackShape: const RoundedRectSliderTrackShape(),
       ),
@@ -666,7 +740,7 @@ class _TimedLyricsState extends State<_TimedLyrics> {
       if (target == null || !target.attached) return;
       scroll.position.ensureVisible(
         target,
-        alignment: widget.preview ? .22 : .38,
+        alignment: .48,
         duration: animate && !MediaQuery.disableAnimationsOf(context)
             ? const Duration(milliseconds: 260)
             : Duration.zero,
@@ -701,16 +775,19 @@ class _TimedLyricsState extends State<_TimedLyrics> {
   @override
   Widget build(BuildContext context) {
     final preview = widget.preview;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 260);
     return LayoutBuilder(
       builder: (context, box) {
         final view = SingleChildScrollView(
           controller: scroll,
           physics: preview ? const NeverScrollableScrollPhysics() : null,
           padding: EdgeInsets.fromLTRB(
-            preview ? 0 : 20,
-            preview ? 0 : 30,
-            preview ? 0 : 20,
-            box.maxHeight * (preview ? .76 : .60),
+            preview ? 0 : 16,
+            24,
+            preview ? 0 : 16,
+            box.maxHeight * .52,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -719,11 +796,25 @@ class _TimedLyricsState extends State<_TimedLyrics> {
                 Semantics(
                   key: keys[i],
                   selected: active == i,
-                  child: Text(
-                    cue.text.isEmpty ? '♪' : cue.text,
-                    style: _words.copyWith(
-                      color: i == active ? _white : const Color(0xaaffffff),
-                      fontWeight: i == active ? _bold : FontWeight.w500,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      vertical: i == active ? 14 : 5,
+                    ),
+                    child: AnimatedScale(
+                      alignment: Alignment.centerLeft,
+                      scale: i == active ? 1 : .78,
+                      duration: duration,
+                      curve: Curves.easeOutCubic,
+                      child: AnimatedDefaultTextStyle(
+                        duration: duration,
+                        curve: Curves.easeOutCubic,
+                        style: _words.copyWith(
+                          fontSize: preview ? 26 : 28,
+                          height: 1.3,
+                          color: i == active ? _white : const Color(0xb8ffffff),
+                        ),
+                        child: Text(cue.text.isEmpty ? '♪' : cue.text),
+                      ),
                     ),
                   ),
                 ),
@@ -737,16 +828,7 @@ class _TimedLyricsState extends State<_TimedLyrics> {
           },
           child: NotificationListener<ScrollNotification>(
             onNotification: onScroll,
-            child: ShaderMask(
-              blendMode: BlendMode.dstIn,
-              shaderCallback: (rect) => const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [_white, _white, Color(0x22ffffff)],
-                stops: [0, .72, 1],
-              ).createShader(rect),
-              child: preview ? IgnorePointer(child: view) : view,
-            ),
+            child: preview ? IgnorePointer(child: view) : view,
           ),
         );
       },

@@ -1088,7 +1088,7 @@ class _PlayerBar extends StatelessWidget {
                                     ),
                                   ),
                                   Expanded(
-                                    child: _SongDetails(
+                                    child: _PlayerTextSwitcher(
                                       player.index,
                                       child: _Labels(
                                         title,
