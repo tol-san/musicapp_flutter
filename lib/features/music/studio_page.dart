@@ -262,9 +262,11 @@ class _StudioPageState extends ConsumerState<StudioPage> {
           contentTextStyle: TextStyle(
             color: Colors.white,
             fontFamily: 'Poppins',
+            fontFamilyFallback: ['GoogleSansKhmer'],
           ),
         ),
         fontFamily: 'Poppins',
+        fontFamilyFallback: const ['GoogleSansKhmer'],
         scaffoldBackgroundColor: _canvas,
         inputDecorationTheme: InputDecorationTheme(
           filled: true,

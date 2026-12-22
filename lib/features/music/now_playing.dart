@@ -19,8 +19,12 @@ class _NowPlaying extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Theme(
     data: Theme.of(context).copyWith(
-      textTheme: Theme.of(context).textTheme
-          .apply(fontFamily: 'Poppins', bodyColor: _ink, displayColor: _ink),
+      textTheme: Theme.of(context).textTheme.apply(
+        fontFamily: 'Poppins',
+        fontFamilyFallback: const ['GoogleSansKhmer'],
+        bodyColor: _ink,
+        displayColor: _ink,
+      ),
     ),
     child: Scaffold(
       backgroundColor: const Color(0xfff6fbfe),

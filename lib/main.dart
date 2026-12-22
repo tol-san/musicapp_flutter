@@ -24,6 +24,9 @@ class App extends ConsumerWidget {
         title: 'Noise 7',
         debugShowCheckedModeBanner: false,
         routerConfig: ref.watch(routerProvider),
-        theme: ThemeData(useMaterial3: true),
+        theme: ThemeData(
+          useMaterial3: true,
+          fontFamilyFallback: const ['GoogleSansKhmer'],
+        ),
       );
 }

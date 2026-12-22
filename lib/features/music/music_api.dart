@@ -81,6 +81,7 @@ class Track {
   final List<({int id, String name, String role})> credits;
   final String description;
   final int? albumId, number;
+  final Release? album;
   final String? releaseDate;
   final DateTime? scheduledAt;
   final String? cover;
@@ -106,6 +107,7 @@ class Track {
       ],
       description = data['description'] ?? '',
       albumId = data['album_id'],
+      album = data['album'] is Json ? Release(data['album']) : null,
       number = data['track_number'],
       releaseDate = data['release_date'],
       scheduledAt = DateTime.tryParse(data['scheduled_at'] ?? '')?.toLocal(),
@@ -338,6 +340,16 @@ class MusicApi {
     final home = decode(result.data!);
     await _cache?.write('home', result.data!, const Duration(minutes: 5));
     return home;
+  }
+
+  Future<List<Release>> publishedAlbums() async {
+    final rows = await api.get<List>('/albums', queryParameters: {'limit': 20});
+    return rows.data!.cast<Json>().map(Release.new).toList();
+  }
+
+  Future<List<Track>> albumSongs(int id) async {
+    final response = await api.get<Json>('/albums/$id');
+    return Release(response.data!).tracks;
   }
 
   Future<List<Track>> published() async {

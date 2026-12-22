@@ -47,13 +47,14 @@ class Release {
       title = j['title'],
       cover = j['cover_url'],
       date = j['release_date'],
+      artist = j['artist']?['name'],
       tracks = (j['tracks'] as List? ?? [])
           .cast<Json>()
           .map(Track.new)
           .toList();
   final int id;
   final String title;
-  final String? cover, date;
+  final String? cover, date, artist;
   final List<Track> tracks;
 }
 
@@ -245,6 +246,13 @@ extension StudioApi on MusicApi {
       final url = response.data?['cover_url'];
       if (url is! String || url.trim().isEmpty) {
         throw FormatException('The server did not return a $kind cover URL.');
+      }
+      if (_cache != null) {
+        try {
+          await coverCache.putFile(url, data);
+        } catch (_) {
+          // A cache write failure must not undo a successful upload.
+        }
       }
       previews.save(id, url, data);
       await _invalidateCatalog();

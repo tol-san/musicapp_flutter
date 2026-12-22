@@ -18,6 +18,7 @@ import 'music_api.dart';
 import 'player_title.dart';
 part 'now_playing.dart';
 part 'listener.dart';
+part 'album_page.dart';
 part 'lyrics_page.dart';
 part 'music_service.dart';
 
@@ -98,14 +99,30 @@ class _HomePageState extends State<HomePage> {
     if (oldWidget.api != widget.api) widget.api?.artist().ignore();
   }
 
+  List<Release> albums = [];
+
+  Future<void> loadAlbums(_Player current) async {
+    try {
+      final releases = await current.api!.publishedAlbums();
+      if (mounted && player == current) setState(() => albums = releases);
+    } catch (_) {
+      // Keep albums from the cached track list available offline.
+    }
+  }
+
   Future<void> load() async {
     try {
       final tracks = await widget.api!.published();
       if (mounted) {
         setState(() {
           player = _Player.live(widget.api!, tracks, widget.audio);
+          albums = {
+            for (final album in tracks.map((t) => t.album).whereType<Release>())
+              album.id: album,
+          }.values.toList();
         });
         if (tracks.isNotEmpty) {
+          unawaited(loadAlbums(player!));
           try {
             final data = await widget.api!.homeSongs();
             if (mounted) setState(() => sections = data);
@@ -152,8 +169,12 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) => Theme(
     data: Theme.of(context).copyWith(
-      textTheme: Theme.of(context).textTheme
-          .apply(fontFamily: 'Poppins', bodyColor: _ink, displayColor: _ink),
+      textTheme: Theme.of(context).textTheme.apply(
+        fontFamily: 'Poppins',
+        fontFamilyFallback: const ['GoogleSansKhmer'],
+        bodyColor: _ink,
+        displayColor: _ink,
+      ),
     ),
     child: Scaffold(
       backgroundColor: const Color(0xfff6fbfe),
@@ -223,7 +244,11 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ),
                 const SizedBox(height: 8),
-                const Divider(height: 1, thickness: 1, color: Color(0xffdfe2ed)),
+                const Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: Color(0xffdfe2ed),
+                ),
                 if (widget.api != null)
                   if (failed || player?.queue.isEmpty == true)
                     Padding(
@@ -252,7 +277,10 @@ class _HomePageState extends State<HomePage> {
                   else if (player == null)
                     const LinearProgressIndicator()
                   else
-                    _Library(player!, sections)
+                    ValueListenableBuilder(
+                      valueListenable: widget.api!.albumPreviews,
+                      builder: (_, _, _) => _Library(player!, sections, albums),
+                    )
                 else ...[
                   const _Section('Recently Played', _Shelf(_recent)),
                   const _Section('New Releases', _Release()),
@@ -597,7 +625,8 @@ class _Moods extends StatelessWidget {
 }
 
 class _PlayerBar extends StatelessWidget {
-  const _PlayerBar(this.player);
+  const _PlayerBar(this.player, {this.compact = false});
+  final bool compact;
   final _Player player;
   @override
   Widget build(BuildContext context) => Container(
@@ -679,41 +708,43 @@ class _PlayerBar extends StatelessWidget {
               );
             },
           ),
-          const Divider(height: 1, thickness: 1, color: Colors.white24),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: [
-                for (final (icon, title) in const [
-                  (Icons.home_rounded, 'Home'),
-                  (Icons.search_rounded, 'Search'),
-                  (Icons.library_music_outlined, 'Playlist'),
-                ])
-                  Expanded(
-                    child: Column(
-                      children: [
-                        Icon(
-                          icon,
-                          size: 26,
-                          color: title == 'Home' ? _white : Colors.white70,
-                        ),
-                        Text(
-                          title,
-                          style: TextStyle(
-                            fontSize: 11,
+          if (!compact) ...[
+            const Divider(height: 1, thickness: 1, color: Colors.white24),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  for (final (icon, title) in const [
+                    (Icons.home_rounded, 'Home'),
+                    (Icons.search_rounded, 'Search'),
+                    (Icons.library_music_outlined, 'Playlist'),
+                  ])
+                    Expanded(
+                      child: Column(
+                        children: [
+                          Icon(
+                            icon,
+                            size: 26,
                             color: title == 'Home' ? _white : Colors.white70,
-                            fontWeight: title == 'Home'
-                                ? _bold
-                                : FontWeight.normal,
                           ),
-                        ),
-                      ],
+                          Text(
+                            title,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: title == 'Home' ? _white : Colors.white70,
+                              fontWeight: title == 'Home'
+                                  ? _bold
+                                  : FontWeight.normal,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
-          ),
+          ],
         ],
       ),
     ),

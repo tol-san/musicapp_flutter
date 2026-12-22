@@ -4,8 +4,9 @@ MusicService? musicService;
 
 Future<void> initializeMusicService() async {
   if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+  final defaultArt = await prepareDefaultArtwork();
   musicService = await media.AudioService.init(
-    builder: MusicService.new,
+    builder: () => MusicService(defaultArt: defaultArt),
     cacheManager: coverCache,
     config: const media.AudioServiceConfig(
       androidNotificationChannelId: 'com.example.musicapp_flutter.playback',
@@ -17,9 +18,48 @@ Future<void> initializeMusicService() async {
   );
 }
 
+// audio_service needs a file URI. Keep the default outside the evictable
+// download cache and make it available before the first media session update.
+Future<Uri?> prepareDefaultArtwork({Directory? directory}) async {
+  try {
+    final folder = directory ?? await getApplicationSupportDirectory();
+    final file = File('${folder.path}/noise7-vinyl.jpg');
+    final bytes = await rootBundle.load('assets/images/home/vinyl.jpg');
+    if (!await file.exists() || await file.length() != bytes.lengthInBytes) {
+      await file.writeAsBytes(
+        bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+        flush: true,
+      );
+    }
+    return file.uri;
+  } catch (error) {
+    debugPrint('Could not prepare default media artwork: $error');
+    return null;
+  }
+}
+
 // Follow the queue controller, since it swaps native players during crossfades.
 class MusicService extends media.BaseAudioHandler {
+  MusicService({required this.defaultArt, this.loadArtwork = _loadArtwork});
+
+  final Uri? defaultArt;
+  final Future<Uri> Function(String) loadArtwork;
   _Player? _player;
+
+  static Future<Uri> _loadArtwork(String url) async =>
+      (await coverCache.getSingleFile(url)).uri;
+
+  Future<void> _publishArtwork(media.MediaItem item, String url) async {
+    try {
+      final uri = await loadArtwork(url);
+      // A slow download must never replace a newer song's artwork.
+      if (identical(mediaItem.value, item)) {
+        mediaItem.add(item.copyWith(artUri: uri));
+      }
+    } catch (_) {
+      // Playback and controls remain usable if the cache is unavailable.
+    }
+  }
 
   void _attach(_Player player) {
     if (_player == player) return;
@@ -47,21 +87,22 @@ class MusicService extends media.BaseAudioHandler {
     // Keep the current song visible while a replacement is being prepared.
     if (player.loaded &&
         mediaItem.value?.id != player.tracks[player.index].id.toString()) {
-      final (art, title, artist) = player.track;
+      final (_, title, artist) = player.track;
       final track = player.tracks[player.index];
-      mediaItem.add(
-        media.MediaItem(
-          id: track.id.toString(),
-          title: title,
-          artist: artist,
-          artUri: art.startsWith('https://') || art.startsWith('http://')
-              ? Uri.tryParse(art)
-              : null,
-          duration: track.seconds == null
-              ? player.audio?.duration
-              : Duration(seconds: track.seconds!),
-        ),
+      final item = media.MediaItem(
+        id: track.id.toString(),
+        title: title,
+        artist: artist,
+        artUri: defaultArt,
+        duration: track.seconds == null
+            ? player.audio?.duration
+            : Duration(seconds: track.seconds!),
       );
+      mediaItem.add(item);
+      final url = track.cover?.trim() ?? '';
+      if (url.startsWith('https://') || url.startsWith('http://')) {
+        unawaited(_publishArtwork(item, url));
+      }
     }
     if (mediaItem.value == null) return;
     playbackState.add(
@@ -70,6 +111,22 @@ class MusicService extends media.BaseAudioHandler {
           media.MediaControl.skipToPrevious,
           player.playing ? media.MediaControl.pause : media.MediaControl.play,
           media.MediaControl.skipToNext,
+          media.MediaControl.custom(
+            name: 'shuffle',
+            label: player.shuffle ? 'Turn off shuffle' : 'Shuffle',
+            androidIcon: player.shuffle
+                ? 'drawable/ic_music_shuffle_on'
+                : 'drawable/ic_music_shuffle',
+          ),
+          media.MediaControl.custom(
+            name: 'favorite',
+            label: player.liked
+                ? 'Remove from liked songs'
+                : 'Add to liked songs',
+            androidIcon: player.liked
+                ? 'drawable/ic_music_saved'
+                : 'drawable/ic_music_add',
+          ),
         ],
         androidCompactActionIndices: const [0, 1, 2],
         systemActions: const {media.MediaAction.seek},
@@ -82,6 +139,18 @@ class MusicService extends media.BaseAudioHandler {
         ),
       ),
     );
+  }
+
+  @override
+  Future<void> customAction(String name, [Map<String, dynamic>? extras]) async {
+    final player = _player;
+    if (player == null) return;
+    switch (name) {
+      case 'shuffle':
+        player.toggleShuffle();
+      case 'favorite':
+        await player.toggleLike();
+    }
   }
 
   @override

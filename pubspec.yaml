@@ -82,7 +82,17 @@ flutter:
   assets:
     - assets/images/onboarding/albums.png
     - assets/images/home/
+    - assets/fonts/GoogleSans-OFL.txt
   fonts:
+    - family: GoogleSansKhmer
+      fonts:
+        # Khmer-only glyphs are scaled up 5% relative to the surrounding text.
+        - asset: assets/fonts/GoogleSansKhmer-Medium.ttf
+          weight: 500
+        # Identical 500 outlines in the title slot prevent synthetic bold
+        # for Khmer inside bold or mixed-script titles.
+        - asset: assets/fonts/GoogleSansKhmer-Title.ttf
+          weight: 700
     - family: Poppins
       fonts:
         - asset: assets/fonts/Poppins-Regular.ttf

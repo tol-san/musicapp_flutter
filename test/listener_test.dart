@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:audio_service/audio_service.dart' as media;
@@ -9,6 +10,8 @@ import 'package:musicapp_flutter/features/music/home_page.dart';
 import 'package:musicapp_flutter/features/music/music_api.dart';
 
 class Catalog extends Fake implements MusicApi {
+  @override
+  final albumPreviews = CoverPreviews();
   @override
   final artistPhoto = ValueNotifier<({String url, Uint8List? bytes})?>(null);
   @override
@@ -39,6 +42,7 @@ class Catalog extends Fake implements MusicApi {
       'status': 'ready',
       'visibility': 'public',
       'duration_sec': 180,
+      if (i == 1) 'cover_url': 'https://media.example/cover.jpg',
     }),
   );
   @override
@@ -94,18 +98,36 @@ class Engine extends Fake implements AudioPlayer {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'Default artwork is a readable bundled JPEG outside the cover cache',
+    () async {
+      final folder = await Directory.systemTemp.createTemp('noise7-art-');
+      addTearDown(() => folder.delete(recursive: true));
+      final uri = await prepareDefaultArtwork(directory: folder);
+      final file = File.fromUri(uri!);
+      expect((await file.readAsBytes()).take(3), [0xff, 0xd8, 0xff]);
+      expect(await prepareDefaultArtwork(directory: folder), uri);
+    },
+  );
+
   for (final paused in [false, true]) {
     testWidgets(
       'Media controls and task removal while ${paused ? "paused" : "playing"}',
       (t) async {
         await t.binding.setSurfaceSize(const Size(375, 812));
         addTearDown(() => t.binding.setSurfaceSize(null));
-        final service = musicService = MusicService();
+        final catalog = Catalog();
+        final delayedCover = Completer<Uri>();
+        final service = musicService = MusicService(
+          defaultArt: Uri.file('/files/noise7-vinyl.jpg'),
+          loadArtwork: (url) => delayedCover.future,
+        );
         addTearDown(() => musicService = null);
         final engine = Engine();
         await t.pumpWidget(
           MaterialApp(
-            home: HomePage(api: Catalog(), audio: engine),
+            home: HomePage(api: catalog, audio: engine),
           ),
         );
         await t.pumpAndSettle();
@@ -115,6 +137,20 @@ void main() {
         expect(service.mediaItem.value?.title, 'Song 0');
         expect(service.mediaItem.value?.artist, 'Artist');
         expect(service.playbackState.value.playing, isTrue);
+        expect(service.mediaItem.value?.artUri, service.defaultArt);
+        final actions = service.playbackState.value.controls;
+        await service.customAction(actions[3].customAction!.name);
+        expect(
+          service.playbackState.value.controls[3].label,
+          'Turn off shuffle',
+        );
+        await service.customAction('shuffle');
+        await service.customAction(actions[4].customAction!.name);
+        expect(catalog.liked, {1});
+        expect(
+          service.playbackState.value.controls[4].androidIcon,
+          'drawable/ic_music_saved',
+        );
         final skip = service.skipToNext();
         expect(
           service.playbackState.value.processingState,
@@ -123,8 +159,12 @@ void main() {
         await skip;
         await t.pump();
         expect(service.mediaItem.value?.title, 'Song 1');
+        expect(service.mediaItem.value?.artUri, service.defaultArt);
         await service.skipToPrevious();
         await t.pump();
+        delayedCover.complete(Uri.file('/cache/old.jpg'));
+        await t.pump();
+        expect(service.mediaItem.value?.artUri, service.defaultArt);
         await service.pause();
         await t.pump();
         expect(service.mediaItem.value?.title, 'Song 0');
@@ -204,8 +244,9 @@ void main() {
       expect(find.byType(BottomSheet), findsNothing);
       await tap(find.text('Song 3'));
       expect(api.requested, [1, 2, 4]);
+      await tap(find.byTooltip('Close queue'));
       await tap(find.byTooltip('Back'));
-      expect(find.byTooltip('Pause'), findsOneWidget);
+      expect(find.byTooltip('Pause').hitTestable(), findsOneWidget);
       expect(find.text('Song 3').last.hitTestable(), findsOneWidget);
     },
   );

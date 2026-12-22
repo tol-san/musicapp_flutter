@@ -82,15 +82,32 @@ class _Player extends ChangeNotifier {
       queue = _songs,
       seconds = 144,
       playing = true;
-  _Player.live(this.api, this.tracks, this.audio)
-    : _externalPlayer = audio != null,
+  _Player.live(this.api, List<Track> tracks, this.audio)
+    : tracks = List.of(tracks),
+      _externalPlayer = audio != null,
       queue = tracks.map(_entry).toList(),
       seconds = 0,
       playing = false {
+    api!.albumPreviews.addListener(_refreshAlbumArt);
+    _refreshAlbumArt();
     for (final (i, t) in tracks.indexed) {
       if (t.liked) favorites.add(i);
     }
   }
+  void _refreshAlbumArt() {
+    final previews = api!.albumPreviews.value;
+    for (final (i, track) in tracks.indexed) {
+      final album = track.album;
+      if (album == null ||
+          (track.cover != null && track.cover != album.cover)) {
+        continue; // Keep track-specific artwork.
+      }
+      final (_, title, artist) = queue[i];
+      queue[i] = (previews[album.id]?.url ?? _entry(track).$1, title, artist);
+    }
+    notifyListeners();
+  }
+
   final bool _externalPlayer;
   final MusicApi? api;
   final List<Track> tracks;
@@ -126,11 +143,50 @@ class _Player extends ChangeNotifier {
   Timer? _stallTimer;
   int? _shuffleIndex;
 
+  int? albumId;
+  List<int>? _albumOrder;
+  int get orderLength => _albumOrder?.length ?? queue.length;
+  int atPosition(int position) => _albumOrder?[position] ?? position;
+  int get position => _albumOrder?.indexOf(_cursor) ?? _cursor;
+  int get _previous => atPosition((position - 1) % orderLength);
   int get _upNext {
-    if (!shuffle || queue.length < 2) return (_cursor + 1) % queue.length;
-    // Keep the choice stable from prefetch through the actual transition.
-    return _shuffleIndex ??=
-        (_cursor + 1 + math.Random().nextInt(queue.length - 1)) % queue.length;
+    if (!shuffle || orderLength < 2) {
+      return atPosition((position + 1) % orderLength);
+    }
+    return _shuffleIndex ??= atPosition(
+      (position + 1 + math.Random().nextInt(orderLength - 1)) % orderLength,
+    );
+  }
+
+  void playAlbum(
+    int id,
+    List<Track> songs,
+    int start, {
+    bool shuffled = false,
+  }) {
+    final indices = {for (final (i, t) in tracks.indexed) t.id: i};
+    _albumOrder = [
+      for (final song in songs)
+        indices.putIfAbsent(song.id, () {
+          final i = tracks.length;
+          tracks.add(song);
+          queue.add(_entry(song));
+          if (song.liked) favorites.add(i);
+          return i;
+        }),
+    ];
+    albumId = id;
+    shuffle = shuffled;
+    repeat = false;
+    select(atPosition(shuffled ? math.Random().nextInt(songs.length) : start));
+  }
+
+  void leaveAlbum() {
+    if (_albumOrder == null) return;
+    _albumOrder = null;
+    albumId = null;
+    shuffle = false;
+    _shuffleIndex = null;
   }
 
   void _pruneStandby(Set<int> keep) {
@@ -142,14 +198,15 @@ class _Player extends ChangeNotifier {
   }
 
   void _prepareNeighbours() {
-    final wanted = {_upNext, (index - 1) % queue.length}..remove(index);
+    final wanted = {_upNext, _previous}..remove(index);
     _pruneStandby(wanted);
     if (_standby.values.any((slot) => slot.preparing)) return;
     for (final i in wanted) {
       if (_failedPreparation.contains(i)) continue;
       final existing = _standby[i];
-      if (existing != null && existing.usable(tracks[i].seconds ?? 900))
+      if (existing != null && existing.usable(tracks[i].seconds ?? 900)) {
         continue;
+      }
       existing?.retire();
       final slot = _Standby(createMusicPlayer());
       _standby[i] = slot;
@@ -507,7 +564,7 @@ class _Player extends ChangeNotifier {
       await old.setVolume(1);
       if (!current()) return;
       _tail = null;
-      final neighbours = {_upNext, (index - 1) % queue.length}..remove(index);
+      final neighbours = {_upNext, _previous}..remove(index);
       if (oldPrefetch != null &&
           oldExpiry != null &&
           neighbours.contains(oldIndex)) {
@@ -634,7 +691,7 @@ class _Player extends ChangeNotifier {
       // prepared and playback is starting. Superseded skips never reach here.
       if (_playOnReady) unawaited(control(incoming.play));
       publishTrack();
-      if (switching) _pruneStandby({_upNext, (index - 1) % queue.length});
+      if (switching) _pruneStandby({_upNext, _previous});
       _prefetch = prefetch;
       loaded = true;
       busy = false;
@@ -661,6 +718,7 @@ class _Player extends ChangeNotifier {
   }
 
   void playOrPause(int i) {
+    if (_albumOrder?.contains(i) == false) leaveAlbum();
     if (i == index) {
       togglePlaying();
     } else {
@@ -668,7 +726,7 @@ class _Player extends ChangeNotifier {
     }
   }
 
-  void previous() => select(_cursor - 1);
+  void previous() => select(_previous);
   void next() => select(_upNext);
 
   void stopPlayback() {
@@ -698,6 +756,7 @@ class _Player extends ChangeNotifier {
 
   @override
   void dispose() {
+    api?.albumPreviews.removeListener(_refreshAlbumArt);
     disposed = true;
     stopPlayback();
     progress.dispose();
@@ -725,13 +784,48 @@ void _open(BuildContext context, _Player player) {
   );
 }
 
+class _LibraryShelf extends StatelessWidget {
+  const _LibraryShelf(this.entries, this.onTap, {this.artBuilder});
+  final Widget Function(int, String)? artBuilder;
+  final List<_Entry> entries;
+  final ValueChanged<int> onTap;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    padding: _inset,
+    child: Row(
+      spacing: 12,
+      children: [
+        for (final (i, (art, title, artist)) in entries.indexed)
+          InkWell(
+            onTap: () => onTap(i),
+            child: SizedBox(
+              width: 122,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 6,
+                children: [
+                  artBuilder?.call(i, art) ?? _Art(art, 122),
+                  _Labels(title, artist),
+                ],
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
 class _Library extends StatelessWidget {
-  const _Library(this.player, this.sections);
+  const _Library(this.player, this.sections, this.albums);
+  final List<Release> albums;
   final Map<String, List<int>> sections;
   final _Player player;
   @override
   Widget build(BuildContext context) {
     void play(int i) {
+      player.leaveAlbum();
       player.select(i);
       _open(context, player);
     }
@@ -741,32 +835,20 @@ class _Library extends StatelessWidget {
       for (final id in sections[key] ?? <int>[])
         if (indexById.containsKey(id)) indexById[id]!,
     ];
+    void openAlbum(Release album) {
+      final theme = Theme.of(context);
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => Theme(data: theme, child: _AlbumPage(album, player)),
+        ),
+      );
+    }
+
     Widget shelf(String title, List<int> ids) => _Section(
       title,
-      SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: _inset,
-        child: Row(
-          spacing: 12,
-          children: [
-            for (final i in ids)
-              InkWell(
-                onTap: () => play(i),
-                child: SizedBox(
-                  width: 122,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    spacing: 6,
-                    children: [
-                      _Art(player.queue[i].$1, 122),
-                      _Labels(player.queue[i].$2, player.queue[i].$3),
-                    ],
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
+      _LibraryShelf([
+        for (final i in ids) player.queue[i],
+      ], (i) => play(ids[i])),
     );
     final recent = indices('recently_played');
     final (art, title, artist) = player.queue.first;
@@ -839,6 +921,38 @@ class _Library extends StatelessWidget {
             ),
           ),
         ),
+        if (albums.isNotEmpty)
+          _Section(
+            'Albums',
+            _LibraryShelf(
+              [
+                for (final album in albums)
+                  (
+                    album.cover?.isNotEmpty == true ? album.cover! : 'vinyl',
+                    album.title,
+                    album.artist ?? 'Album',
+                  ),
+              ],
+              (i) => openAlbum(albums[i]),
+              artBuilder: (i, art) {
+                final album = albums[i];
+                final preview = player.api!.albumPreviews.value[album.id];
+                if (preview == null) return _Art(art, 122);
+                return ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.memory(
+                    preview.bytes,
+                    width: 122,
+                    height: 122,
+                    fit: BoxFit.cover,
+                    cacheWidth: 384,
+                    excludeFromSemantics: true,
+                    errorBuilder: (_, _, _) => _Art(preview.url, 122),
+                  ),
+                );
+              },
+            ),
+          ),
         if (player.queue.length > 1)
           shelf(
             'More New Releases',
@@ -880,7 +994,7 @@ class _Queue extends StatefulWidget {
 
 class _QueueState extends State<_Queue> {
   late final scroll = ScrollController(
-    initialScrollOffset: math.max(0, widget.player.index - 2) * 72.0,
+    initialScrollOffset: math.max(0, widget.player.position - 2) * 72.0,
   );
   @override
   void dispose() {
@@ -902,7 +1016,7 @@ class _QueueState extends State<_Queue> {
           onPressed: () => Navigator.pop(context),
         ),
         title: Text(
-          'Queue · ${player.queue.length}',
+          'Queue · ${player.orderLength}',
           style: const TextStyle(
             fontFamily: 'Poppins',
             fontSize: 19,
@@ -918,8 +1032,9 @@ class _QueueState extends State<_Queue> {
           builder: (context, _) => ListView.builder(
             controller: scroll,
             itemExtent: 72,
-            itemCount: player.queue.length,
-            itemBuilder: (context, i) {
+            itemCount: player.orderLength,
+            itemBuilder: (context, position) {
+              final i = player.atPosition(position);
               final (art, title, artist) = player.queue[i];
               final current = i == player.index;
               return ListTile(
