@@ -19,6 +19,9 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:share_plus/share_plus.dart' show SharePlus, ShareParams;
+import 'package:font_awesome_flutter/font_awesome_flutter.dart'
+    show FaIcon, FaIconData, FontAwesomeIcons;
+import 'package:url_launcher/url_launcher.dart' show launchUrl, LaunchMode;
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/network/dio_client.dart';

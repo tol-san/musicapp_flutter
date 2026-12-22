@@ -66,9 +66,10 @@ class _ArtistSectionState extends State<_ArtistSection> {
       final player = widget.player;
       final photo = _artistImageUrl(info, lead);
       final count = info.monthlyListeners;
+      final bio = _ArtistBio(info.bio, compact: true);
       final hasProfile =
           photo != null ||
-          info.bio.isNotEmpty ||
+          !bio.isEmpty ||
           count != null ||
           info.trackCount != null;
       void openProfile() => Navigator.of(context).push(
@@ -141,22 +142,10 @@ class _ArtistSectionState extends State<_ArtistSection> {
                           followButton(),
                         ],
                       ),
-                      if (info.bio.isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        Text(
-                          info.bio,
-                          maxLines: 4,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 14,
-                            height: 1.5,
-                            color: Colors.white70,
-                          ),
-                        ),
-                      ],
+                      if (!bio.isEmpty) ...[const SizedBox(height: 10), bio],
                       const SizedBox(height: 8),
                       Text(
-                        info.bio.isEmpty ? 'Artist details' : 'See more',
+                        bio.isEmpty ? 'View artist' : 'See more',
                         style: const TextStyle(
                           color: _musicAccent,
                           fontWeight: _bold,
@@ -409,7 +398,9 @@ class _ArtistDetailsState extends State<_ArtistDetails> {
     final seed = songs.first;
     try {
       final related = await api.similarTracks(seed.id);
-      if (!mounted || ModalRoute.of(context)?.isCurrent != true || player.busy) {
+      if (!mounted ||
+          ModalRoute.of(context)?.isCurrent != true ||
+          player.busy) {
         return;
       }
       final seen = {seed.id};
@@ -749,7 +740,7 @@ class _ArtistDetailsState extends State<_ArtistDetails> {
     final (art, name, by) = _entry(song);
     final current =
         player.tracks.isNotEmpty && player.tracks[player.index].id == song.id;
-    final live = current && player.playing;
+    final live = current && player.playing && !player.busy;
     return ListTile(
       contentPadding: const EdgeInsets.only(left: 18, right: 4),
       horizontalTitleGap: 12,
@@ -761,11 +752,7 @@ class _ArtistDetailsState extends State<_ArtistDetails> {
             child: live
                 ? const Align(
                     alignment: Alignment.centerLeft,
-                    child: Icon(
-                      Icons.graphic_eq_rounded,
-                      size: 18,
-                      color: _musicAccent,
-                    ),
+                    child: _PlayingEqualizer(),
                   )
                 : Text('${i + 1}', style: const TextStyle(fontSize: 13)),
           ),
@@ -810,21 +797,7 @@ class _ArtistDetailsState extends State<_ArtistDetails> {
 
   @override
   Widget build(BuildContext context) {
-    final info = widget.info;
-    final facts = <(IconData, String)>[
-      if (info.firstReleaseYear case final year?)
-        (Icons.calendar_month_outlined, 'First release in $year'),
-      if (info.trackCount case final n?)
-        (
-          Icons.music_note_outlined,
-          '${_listenerCount(n)} published ${n == 1 ? "track" : "tracks"}',
-        ),
-      if (info.albumCount case final n?)
-        (
-          Icons.album_outlined,
-          '${_listenerCount(n)} published ${n == 1 ? "album" : "albums"}',
-        ),
-    ];
+    final bio = _ArtistBio(widget.info.bio);
     final button = IconButton.styleFrom(
       backgroundColor: Colors.black45,
       foregroundColor: _white,
@@ -873,59 +846,245 @@ class _ArtistDetailsState extends State<_ArtistDetails> {
             children: [
               header(context),
               catalog(context),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 0, 18, 32),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (info.bio.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 24),
-                        child: Text(
-                          info.bio,
-                          style: const TextStyle(fontSize: 16, height: 1.6),
-                        ),
-                      ),
-                    if (facts.isNotEmpty)
-                      Container(
-                        margin: const EdgeInsets.only(top: 24),
-                        padding: const EdgeInsets.all(18),
-                        decoration: BoxDecoration(
-                          color: _musicSurface,
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text('Artist details', style: _sectionTitle),
-                            for (final (icon, label) in facts)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 16),
-                                child: Row(
-                                  children: [
-                                    Icon(icon, color: _musicAccent, size: 20),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Text(
-                                        label,
-                                        style: const TextStyle(
-                                          color: Colors.white70,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                  ],
+              if (!bio.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 24, 18, 0),
+                  child: bio,
                 ),
-              ),
+              const SizedBox(height: 32),
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+class _PlayingEqualizer extends StatefulWidget {
+  const _PlayingEqualizer();
+
+  @override
+  State<_PlayingEqualizer> createState() => _PlayingEqualizerState();
+}
+
+class _PlayingEqualizerState extends State<_PlayingEqualizer>
+    with SingleTickerProviderStateMixin {
+  late final beat = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 6),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      beat.stop();
+    } else if (!beat.isAnimating) {
+      beat.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    beat.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: 'Playing',
+    child: RepaintBoundary(
+      child: CustomPaint(
+        size: const Size.square(18),
+        painter: _EqualizerPainter(beat),
+      ),
+    ),
+  );
+}
+
+class _EqualizerPainter extends CustomPainter {
+  _EqualizerPainter(this.beat) : super(repaint: beat);
+  final Animation<double> beat;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = _musicAccent;
+    final phase = beat.value * 2 * math.pi;
+    const heights = [7.0, 12.0, 9.0, 6.0];
+    for (var i = 0; i < heights.length; i++) {
+      final height = heights[i] + 2.5 * math.sin(phase * (2 + i % 2) + i * 1.6);
+      final bar = Rect.fromLTWH(
+        1.0 + i * 4.4,
+        size.height - 2 - height,
+        3,
+        height,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(bar, const Radius.circular(1)),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_EqualizerPainter oldDelegate) => beat != oldDelegate.beat;
+}
+
+enum _ArtistPlatform {
+  youtube('YouTube', FontAwesomeIcons.youtube),
+  apple('Apple Music', FontAwesomeIcons.apple),
+  facebook('Facebook', FontAwesomeIcons.facebook),
+  instagram('Instagram', FontAwesomeIcons.instagram),
+  tiktok('TikTok', FontAwesomeIcons.tiktok),
+  spotify('Spotify', FontAwesomeIcons.spotify);
+
+  const _ArtistPlatform(this.label, this.icon);
+  final String label;
+  final FaIconData icon;
+
+  static _ArtistPlatform? forHost(String host) =>
+      switch (host.replaceFirst(RegExp(r'^www\.'), '')) {
+        'youtube.com' ||
+        'm.youtube.com' ||
+        'music.youtube.com' ||
+        'youtu.be' => youtube,
+        'music.apple.com' => apple,
+        'facebook.com' ||
+        'm.facebook.com' ||
+        'web.facebook.com' ||
+        'fb.com' ||
+        'fb.watch' => facebook,
+        'instagram.com' || 'instagr.am' => instagram,
+        'tiktok.com' ||
+        'm.tiktok.com' ||
+        'vm.tiktok.com' ||
+        'vt.tiktok.com' => tiktok,
+        'open.spotify.com' ||
+        'spotify.com' ||
+        'spotify.link' ||
+        'spotify.app.link' ||
+        'spoti.fi' => spotify,
+        _ => null,
+      };
+}
+
+class _ArtistBio extends StatelessWidget {
+  final bool compact;
+  final links = <Uri, _ArtistPlatform>{};
+  late final String text;
+  bool get isEmpty => links.isEmpty && text.isEmpty;
+
+  static final _url = RegExp(
+    r'\b(?:https?://|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}/)\S+',
+    caseSensitive: false,
+  );
+  static final _platform = RegExp(
+    r'^(youtube|apple music|facebook|instagram|tiktok|spotify|twitter|x|telegram|soundcloud)$',
+    caseSensitive: false,
+  );
+  static final _social = RegExp(
+    r'^(?:facebook|instagram|twitter|x|tiktok|telegram|threads|snapchat|'
+    r'whatsapp|soundcloud|spotify|linkedin|discord|youtube|apple music|ig|fb)'
+    r'\s*(?:[·•:–-]\s*|\s+@)\S*\s*$',
+    caseSensitive: false,
+  );
+
+  _ArtistBio(String bio, {this.compact = false}) {
+    final lines = <String>[];
+    for (final line in bio.split('\n')) {
+      final remaining = line.replaceAllMapped(_url, (match) {
+        final raw = match[0]!.replaceFirst(RegExp(r'[.,;!?)]+$'), '');
+        final url = Uri.tryParse(raw.contains('://') ? raw : 'https://$raw');
+        if (url == null || url.userInfo.isNotEmpty) return '';
+        final platform = _ArtistPlatform.forHost(url.host);
+        if (platform != null) links[url] = platform;
+        return '';
+      }).trim();
+      if ((remaining != line.trim() && _platform.hasMatch(remaining)) ||
+          _social.hasMatch(remaining) ||
+          RegExp(r'^@[\w.]+$').hasMatch(remaining)) {
+        continue;
+      }
+      if (remaining != line.trim() &&
+          (remaining.isEmpty ||
+              RegExp(r'^[\w ]{1,30}[·•:–-]$').hasMatch(remaining))) {
+        continue;
+      }
+      lines.add(remaining);
+    }
+    text = lines.join('\n').trim();
+  }
+
+  Future<void> _openLink(BuildContext context, Uri url) async {
+    final link = url.replace(scheme: 'https');
+    for (final mode in const [
+      LaunchMode.externalNonBrowserApplication,
+      LaunchMode.externalApplication,
+    ]) {
+      if (!context.mounted) return;
+      try {
+        if (await launchUrl(link, mode: mode)) return;
+      } catch (error) {
+        debugPrint('Artist link failed ($mode, ${error.runtimeType})');
+      }
+    }
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+      ..removeCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: const Color(0xff26262e),
+          duration: const Duration(seconds: 3),
+          persist: false,
+          content: const Text(
+            'Could not open link',
+            style: TextStyle(color: _white),
+          ),
+          action: SnackBarAction(
+            label: 'Copy link',
+            textColor: _musicAccent,
+            onPressed: () =>
+                Clipboard.setData(ClipboardData(text: link.toString())),
+          ),
+        ),
+      );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (text.isNotEmpty)
+          Text(
+            text,
+            maxLines: compact ? 4 : null,
+            overflow: compact ? TextOverflow.ellipsis : TextOverflow.clip,
+            style: compact
+                ? const TextStyle(
+                    fontSize: 14,
+                    height: 1.5,
+                    color: Colors.white70,
+                  )
+                : const TextStyle(fontSize: 16, height: 1.6),
+          ),
+        if (text.isNotEmpty && links.isNotEmpty) const SizedBox(height: 12),
+        if (links.isNotEmpty)
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: [
+              for (final link in links.entries)
+                IconButton(
+                  tooltip: link.value.label,
+                  onPressed: () => _openLink(context, link.key),
+                  style: IconButton.styleFrom(fixedSize: const Size.square(48)),
+                  icon: FaIcon(link.value.icon, size: 22),
+                ),
+            ],
+          ),
+      ],
     );
   }
 }

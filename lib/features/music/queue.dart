@@ -33,69 +33,7 @@ class _QueueState extends State<_Queue> {
     super.dispose();
   }
 
-  Future<void> options(bool mix) async {
-    final choices = mix
-        ? const {
-            0: 'Off',
-            320: 'Default · 0.32 seconds',
-            1000: '1 second',
-            3000: '3 seconds',
-            5000: '5 seconds',
-          }
-        : const {
-            5: '5 minutes',
-            10: '10 minutes',
-            15: '15 minutes',
-            30: '30 minutes',
-            45: '45 minutes',
-            60: '1 hour',
-            0: 'Turn off timer',
-          };
-    final selected = await showModalBottomSheet<int>(
-      context: context,
-      backgroundColor: _queueSurface,
-      showDragHandle: true,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                title: Text(
-                  mix ? 'Mix · Crossfade' : 'Sleep timer',
-                  style: const TextStyle(fontWeight: _bold, fontSize: 21),
-                ),
-                subtitle: mix
-                    ? const Text('Overlap songs when the next track is ready.')
-                    : player.sleepUntil == null
-                    ? null
-                    : Text(
-                        'Pause at ${TimeOfDay.fromDateTime(player.sleepUntil!).format(ctx)}',
-                      ),
-              ),
-              for (final entry in choices.entries)
-                if (mix || entry.key != 0 || player.sleepUntil != null)
-                  ListTile(
-                    title: Text(entry.value),
-                    trailing: mix && player._fadeMs == entry.key
-                        ? const Icon(Icons.check_rounded, color: _queueAccent)
-                        : null,
-                    onTap: () => Navigator.pop(ctx, entry.key),
-                  ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (!mounted || selected == null) return;
-    if (mix) {
-      player.setFade(selected);
-    } else {
-      player.setSleepTimer(selected == 0 ? null : selected);
-    }
-  }
+  Future<void> options(bool mix) => _queueOptions(context, player, mix);
 
   Widget header(double height, double initial, double minimum) {
     final source = player.collectionTitle ?? player.track.$3;
@@ -515,4 +453,72 @@ class _QueueOutputState extends State<_QueueOutput> {
       );
     },
   );
+}
+
+Future<void> _queueOptions(
+  BuildContext context,
+  _Player player,
+  bool mix,
+) async {
+  final choices = mix
+      ? const {
+          0: 'Off',
+          320: 'Default · 0.32 seconds',
+          1000: '1 second',
+          3000: '3 seconds',
+          5000: '5 seconds',
+        }
+      : const {
+          5: '5 minutes',
+          10: '10 minutes',
+          15: '15 minutes',
+          30: '30 minutes',
+          45: '45 minutes',
+          60: '1 hour',
+          0: 'Turn off timer',
+        };
+  final selected = await showModalBottomSheet<int>(
+    context: context,
+    backgroundColor: _queueSurface,
+    showDragHandle: true,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (ctx) => SafeArea(
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: Text(
+                mix ? 'Mix · Crossfade' : 'Sleep timer',
+                style: const TextStyle(fontWeight: _bold, fontSize: 21),
+              ),
+              subtitle: mix
+                  ? const Text('Overlap songs when the next track is ready.')
+                  : player.sleepUntil == null
+                  ? null
+                  : Text(
+                      'Pause at ${TimeOfDay.fromDateTime(player.sleepUntil!).format(ctx)}',
+                    ),
+            ),
+            for (final entry in choices.entries)
+              if (mix || entry.key != 0 || player.sleepUntil != null)
+                ListTile(
+                  title: Text(entry.value),
+                  trailing: mix && player._fadeMs == entry.key
+                      ? const Icon(Icons.check_rounded, color: _queueAccent)
+                      : null,
+                  onTap: () => Navigator.pop(ctx, entry.key),
+                ),
+          ],
+        ),
+      ),
+    ),
+  );
+  if (!context.mounted || selected == null) return;
+  if (mix) {
+    player.setFade(selected);
+  } else {
+    player.setSleepTimer(selected == 0 ? null : selected);
+  }
 }

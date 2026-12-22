@@ -127,36 +127,11 @@ class _PlayerFront extends StatelessWidget {
                       ],
                     ),
                   ),
-                  PopupMenuButton<String>(
-                    tooltip: 'More options',
-                    color: _musicSurface,
-                    icon: const Icon(Icons.more_vert_rounded, color: _white),
-                    onSelected: (choice) async {
-                      if (choice == 'cover') {
-                        toggleCover();
-                        return;
-                      }
-                      await Clipboard.setData(
-                        ClipboardData(text: '$title — $artist'),
-                      );
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Song details copied')),
-                        );
-                      }
-                    },
-                    itemBuilder: (_) => [
-                      PopupMenuItem(
-                        value: 'cover',
-                        child: Text(
-                          vinyl ? 'Show square artwork' : 'Vinyl mode',
-                        ),
-                      ),
-                      const PopupMenuItem(
-                        value: 'copy',
-                        child: Text('Copy song details'),
-                      ),
-                    ],
+                  _Control(
+                    'More options',
+                    Icons.more_vert_rounded,
+                    () => _showPlayerOptions(context, this),
+                    size: 24,
                   ),
                 ],
               ),
