@@ -72,6 +72,7 @@ void main() {
       await tap(find.byTooltip('Queue'));
       await tap(find.text('Golden Hour'));
       await tap(find.byTooltip('Pause'));
+      await tap(find.byTooltip('Close queue'));
       await tap(find.byTooltip('Back'));
       expect(find.byTooltip('Play'), findsOneWidget);
       expect(find.text('Golden Hour').hitTestable(), findsOneWidget);

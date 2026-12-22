@@ -1,0 +1,454 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:musicapp_flutter/features/auth/data/user.dart';
+import 'package:musicapp_flutter/features/auth/state/auth_controller.dart';
+import 'package:musicapp_flutter/features/music/music_api.dart';
+import 'package:musicapp_flutter/features/music/studio_page.dart';
+
+class _Auth extends AuthController {
+  @override
+  Future<User?> build() async => User(id: 1, email: 'jay@example.org');
+}
+
+void main() {
+  test(
+    'authenticated artwork, ordering, scheduling and opt-in country payloads',
+    () async {
+      final requests = <RequestOptions>[];
+      final dio = Dio(BaseOptions(headers: {'Authorization': 'Bearer studio'}));
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (r, h) {
+            requests.add(r);
+            if (r.path == '/tracks/5/cover') {
+              h.resolve(
+                Response(
+                  requestOptions: r,
+                  statusCode: 200,
+                  data: <String, dynamic>{
+                    'cover_url': 'https://media.example/track.jpg',
+                  },
+                ),
+              );
+              return;
+            }
+            h.resolve(Response(requestOptions: r, statusCode: 204));
+          },
+        ),
+      );
+      final api = MusicApi(dio, Dio());
+      final time = DateTime(2030, 3, 1, 15, 45);
+      await api.schedule(7, time, album: true);
+      await api.schedule(5, null, album: false);
+      await api.reorder(7, [5, 4]);
+      await api.artwork(Uint8List.fromList([3, 7]), track: 5);
+      await api.reportPlay(4, 30);
+      await api.setListeningCountry('kh');
+      await api.reportPlay(4, 30);
+      await api.setListeningCountry(null);
+      await api.reportPlay(4, 30);
+      expect(
+        requests.every((r) => r.headers['Authorization'] == 'Bearer studio'),
+        isTrue,
+      );
+      expect(requests.first.path, '/albums/7/schedule');
+      expect(requests.first.data, {
+        'scheduled_at': time.toUtc().toIso8601String(),
+      });
+      expect(requests[1].method, 'DELETE');
+      expect(requests[1].path, '/tracks/5/schedule');
+      expect(requests[2].data, {
+        'track_ids': [5, 4],
+      });
+      expect(requests[3].path, '/tracks/5/cover');
+      expect(requests[3].data, [3, 7]);
+      expect(requests[4].data.containsKey('country_code'), false);
+      expect(requests[5].data['country_code'], 'KH');
+      expect(requests[6].data.containsKey('country_code'), false);
+    },
+  );
+
+  for (final mixed in [false, true]) {
+    testWidgets('release album with previously published tracks: $mixed', (
+      tester,
+    ) async {
+      final dio = Dio();
+      final tracks = [
+        for (final id in [1, 2])
+          <String, dynamic>{
+            'id': id,
+            'title': 'Song $id',
+            'status': 'ready',
+            'visibility': mixed && id == 1 ? 'public' : 'private',
+            if (mixed && id == 2)
+              'scheduled_at': DateTime.now()
+                  .toUtc()
+                  .add(const Duration(days: 1))
+                  .toIso8601String(),
+          },
+      ];
+      final album = {'id': 7, 'title': 'Daybreak'};
+      final releases = <Object?>[];
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (r, h) {
+            if (r.path == '/albums/7/publish') {
+              releases.add(r.data);
+              for (final t in tracks) {
+                t['visibility'] = 'public';
+                t.remove('scheduled_at');
+              }
+            }
+            final data = switch (r.path) {
+              '/me/artist' => {'name': 'Jay', 'username': 'jay', 'bio': ''},
+              '/me/albums' => [album],
+              '/me/albums/7' => {...album, 'tracks': tracks},
+              _ => <String, dynamic>{},
+            };
+            h.resolve(Response(requestOptions: r, statusCode: 200, data: data));
+          },
+        ),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authControllerProvider.overrideWith(_Auth.new),
+            musicProvider.overrideWithValue(MusicApi(dio, Dio())),
+          ],
+          child: const MaterialApp(home: StudioPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Future<void> tap(String label) async {
+        final target = find.text(label).last;
+        await tester.ensureVisible(target);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tap('Music');
+      await tap('Releases');
+      await tap('Daybreak');
+      final action = mixed ? 'Release remaining tracks' : 'Release album';
+      await tester.scrollUntilVisible(
+        find.text(mixed ? "Manage schedule" : action),
+        160,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      if (mixed) {
+        await tap('Manage schedule');
+        expect(find.text('Cancel schedule'), findsOneWidget);
+      }
+      await tap(action);
+      await tap('Cancel');
+      expect(releases, isEmpty);
+      await tap(action);
+      await tap('Release now');
+      expect(releases, [
+        {
+          'track_ids': mixed ? [2] : [1, 2],
+        },
+      ]);
+      expect(find.byIcon(Icons.check_circle), findsOneWidget);
+      expect(find.text(action), findsNothing);
+      expect(find.text('Manage schedule'), findsNothing);
+    });
+  }
+
+  testWidgets(
+    'studio navigation, reports, profile, track publishing and album order on a narrow screen',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(340, 680);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final dio = Dio();
+      final requests = <RequestOptions>[];
+      final song = {
+        'id': 3,
+        'title': 'First light',
+        'status': 'ready',
+        'visibility': 'private',
+      };
+      final album = {'id': 7, 'title': 'Daybreak'};
+      final api = MusicApi(dio, Dio());
+      final totals = {
+        'plays': 15,
+        'unique_listeners': 8,
+        'follower_change': 1,
+        'like_change': -2,
+      };
+      final stat = {...totals, ...song, 'likes': 11};
+      final artist = {'name': 'Jay', 'username': 'jay', 'bio': 'Hello'};
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (r, h) {
+            requests.add(r);
+            if (r.path == '/albums' && r.data['title'] == '') {
+              h.reject(
+                DioException(
+                  requestOptions: r,
+                  response: Response(
+                    requestOptions: r,
+                    statusCode: 400,
+                    data: {'error': 'Invalid album title'},
+                  ),
+                ),
+              );
+              return;
+            }
+            final days = r.queryParameters['days'] ?? 30;
+            final Object data = switch (r.path) {
+              '/me/artist' => artist,
+              '/me/tracks' => [
+                song,
+                {...song, 'id': 5, 'title': 'Pending', 'status': 'processing'},
+                {...song, 'id': 6, 'title': 'Failed', 'status': 'failed'},
+              ],
+              '/tracks/3' => song,
+              '/me/tracks/3/lyrics' => {'lyrics': 'Original'},
+              '/tracks/3/cover' => {
+                'cover_url': song['cover_url'] =
+                    'https://media.example/artwork/song.jpg',
+              },
+              '/albums/7/cover' => {
+                'cover_url': album['cover_url'] =
+                    'https://media.example/artwork/new.jpg',
+              },
+              '/me/albums' => [album],
+              '/me/albums/7' => {
+                ...album,
+                'tracks': [
+                  song,
+                  {...song, 'id': 4, 'title': 'Moonrise', 'cover_url': null},
+                ],
+              },
+              '/me/analytics' => {
+                ...totals,
+                'likes': 11,
+                'followers': 18,
+                'top_tracks': [stat],
+                'tracks': [stat],
+              },
+              '/me/analytics/audience' => {
+                'current': totals,
+                'previous': totals,
+                'change': {...totals, 'plays': 0, 'like_change': null},
+                'engagement_tracked_since': '2026-01-01T00:00:00Z',
+                'starts_at': '2026-01-01T00:00:00Z',
+                'ends_at': '2026-01-08T00:00:00Z',
+                'daily': [
+                  for (int i = 0; i < days; i++)
+                    {
+                      ...totals,
+                      'starts_at': DateTime.utc(
+                        2026,
+                        1,
+                        i + 1,
+                      ).toIso8601String(),
+                    },
+                ],
+                'countries': [
+                  {'country_code': 'KH', ...totals},
+                ],
+              },
+              _ => <String, dynamic>{},
+            };
+            if (r.path == '/tracks/3/schedule') {
+              if (r.method == 'PUT') {
+                song['scheduled_at'] = r.data['scheduled_at'];
+              } else {
+                song.remove('scheduled_at');
+              }
+            }
+            if (r.path == '/tracks/3/publish') song['visibility'] = 'public';
+            if (r.path == '/me/artist' && r.method == 'PATCH') {
+              artist['name'] = r.data['name'];
+            }
+            h.resolve(Response(requestOptions: r, statusCode: 200, data: data));
+          },
+        ),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authControllerProvider.overrideWith(_Auth.new),
+            musicProvider.overrideWithValue(api),
+          ],
+          child: const MaterialApp(home: StudioPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Future<void> tap(String text) async {
+        final f = find.text(text).last;
+        await tester.ensureVisible(f);
+        await tester.tap(f);
+        await tester.pumpAndSettle();
+      }
+
+      await tap('Overview');
+      await tap('7 days');
+      expect(requests.last.queryParameters['days'], 7);
+      expect(find.text('First light'), findsOneWidget);
+      await tap('Audience');
+      expect(requests.last.path, '/me/analytics/audience');
+      expect(requests.last.queryParameters['days'], 7);
+      await tap('Net likes');
+      expect(find.textContaining('A full comparison'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('KH'),
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('KH'), findsOneWidget);
+      await tap('Music');
+      await tap('Tracks');
+      expect(
+        find.image(const AssetImage('assets/images/home/track_note.png')),
+        findsNWidgets(3),
+      );
+      expect(find.text('Publish'), findsOneWidget);
+      await tap('Publish');
+      await tap('Cancel');
+      expect(requests.any((r) => r.path == '/tracks/3/publish'), isFalse);
+      await tap('First light');
+      final png = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      );
+      final preview = find.byWidgetPredicate(
+        (widget) =>
+            widget is Image &&
+            widget.image is ResizeImage &&
+            (widget.image as ResizeImage).imageProvider is MemoryImage,
+      );
+      final trackUpload = api.artwork(png, track: 3);
+      await tester.pumpAndSettle();
+      await trackUpload;
+      expect(requests.last.path, '/tracks/3/cover');
+      expect(requests.last.method, 'PUT');
+      expect(preview, findsOneWidget);
+      await tap('Edit lyrics');
+      final editor = find.byKey(const ValueKey('Lyrics'));
+      expect(find.text('Original'), findsOneWidget);
+      const source = '[00:00.50] First\n[00:04.25] Second';
+      await tester.enterText(editor, source);
+      await tap('Save');
+      expect(
+        requests
+            .firstWhere(
+              (r) => r.path == '/me/tracks/3/lyrics' && r.method == 'PUT',
+            )
+            .data,
+        {'lyrics': source},
+      );
+      await tap('Schedule release');
+      await tap('OK');
+      await tap('OK');
+      await tap('Schedule');
+      expect(find.textContaining('Scheduled ·'), findsOneWidget);
+      await tap('Cancel schedule');
+      await tap('Clear schedule');
+      expect(find.text('Private'), findsOneWidget);
+      expect(find.text('Publish now'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(preview, findsOneWidget);
+      await tap('Publish');
+      await tap('Publish');
+      expect(find.text('Published'), findsOneWidget);
+      expect(find.text('Publish'), findsNothing);
+      expect(
+        requests.where((r) => r.path == '/tracks/3/publish'),
+        hasLength(1),
+      );
+      await tap('Releases');
+      await tap('Create album');
+      await tap('Save');
+      expect(
+        tester.widget<Text>(find.text('Invalid album title')).style?.color,
+        const Color(0xffb3261e),
+      );
+      await tester.enterText(find.byKey(const ValueKey('Title')), 'Sunset');
+      await tap('Optional');
+      expect(find.byType(CalendarDatePicker), findsOneWidget);
+      await tap('OK');
+      await tester.tap(find.byTooltip('Clear release date'));
+      await tester.pumpAndSettle();
+      await tap('Optional');
+      await tap('15');
+      await tap('OK');
+      final date = tester
+          .widget<Text>(find.textContaining(RegExp(r'^\d{4}-\d{2}-15$')))
+          .data;
+      await tap('Save');
+      expect(requests.lastWhere((r) => r.path == '/albums').data, {
+        'title': 'Sunset',
+        'release_date': date,
+      });
+      final defaultAlbum = find.image(
+        const AssetImage('assets/images/home/vinyl.jpg'),
+      );
+      expect(defaultAlbum, findsOneWidget);
+      await tap('Daybreak');
+      expect(defaultAlbum, findsOneWidget);
+      final albumTitle = tester.widget<Text>(find.text('Moonrise'));
+      expect(albumTitle.maxLines, 1);
+      expect(albumTitle.style?.fontSize, 13);
+      expect(find.byType(Divider), findsWidgets);
+      await tap('Add tracks');
+      expect(find.byType(Divider), findsAtLeastNWidgets(2));
+      final pickerTitle = tester.widget<Text>(find.text('Pending').last);
+      expect(pickerTitle.maxLines, 1);
+      expect(pickerTitle.style?.fontSize, 13);
+      expect(find.text('Add (0)'), findsOneWidget);
+      await tester.tap(find.byType(CheckboxListTile).first);
+      await tester.pumpAndSettle();
+      expect(find.text('Add (1)'), findsOneWidget);
+      await tester.tap(find.byType(CheckboxListTile).at(1));
+      await tester.pumpAndSettle();
+      expect(find.text('Add (2)'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView).first, const Offset(0, 600));
+      await tester.pumpAndSettle();
+      final upload = api.artwork(png, album: 7);
+      await tester.pumpAndSettle();
+      await upload;
+      expect(requests.last.method, 'PUT');
+      expect(requests.last.path, '/albums/7/cover');
+      expect(preview, findsNWidgets(2));
+      expect(defaultAlbum, findsNothing);
+      await tap('Reorder tracks');
+      await tester.tap(find.byTooltip('Move down').first);
+      await tester.pumpAndSettle();
+      await tap('Save order');
+      expect(requests.firstWhere((r) => r.path == '/albums/7/order').data, {
+        'track_ids': [4, 3],
+      });
+      final end = find.text('End of album details');
+      await tester.scrollUntilVisible(
+        end,
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(end.hitTestable(), findsOneWidget);
+      expect(find.text('Delete album').hitTestable(), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(preview, findsOneWidget);
+      await tap('Profile');
+      await tap('Edit profile');
+      await tester.enterText(find.byType(TextFormField).first, 'New name');
+      await tap('Save');
+      expect(find.text('New name'), findsOneWidget);
+    },
+  );
+}

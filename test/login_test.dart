@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musicapp_flutter/core/network/dio_client.dart';
 import 'package:musicapp_flutter/core/storage/token_storage.dart';
+import 'package:musicapp_flutter/features/auth/state/auth_controller.dart';
 import 'package:musicapp_flutter/features/auth/data/auth_api.dart';
 import 'package:musicapp_flutter/features/auth/data/user.dart';
 import 'package:musicapp_flutter/main.dart';
@@ -101,6 +102,9 @@ void main() {
           final api = _Api();
           Widget app() => ProviderScope(
             overrides: [
+              authControllerProvider.overrideWith(
+                () => AuthController(openCache: (_) => null),
+              ),
               musicProvider.overrideWithValue(NewArtistApi()),
               tokenStorageProvider.overrideWithValue(storage),
               authApiProvider.overrideWithValue(api),

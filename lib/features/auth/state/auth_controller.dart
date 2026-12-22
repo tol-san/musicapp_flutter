@@ -12,6 +12,8 @@ final authControllerProvider = AsyncNotifierProvider<AuthController, User?>(
 );
 
 class AuthController extends AsyncNotifier<User?> {
+  AuthController({this.openCache = SessionCache.new});
+  final SessionCache? Function(String) openCache;
   SessionCache? _cache;
   SessionCache? get cache => _cache;
 
@@ -38,9 +40,9 @@ class AuthController extends AsyncNotifier<User?> {
     if (token == null) return null;
 
     try {
-      final cache = SessionCache(token);
+      final cache = openCache(token);
       _cache = cache;
-      final cached = await cache.read<User>(
+      final cached = await cache?.read<User>(
         'profile',
         (json) => User.fromJson(json),
       );
@@ -67,7 +69,7 @@ class AuthController extends AsyncNotifier<User?> {
 
   Future<void> _complete(AuthResult r) async {
     await ref.read(tokenStorageProvider).write(r.token);
-    _cache = SessionCache(r.token);
+    _cache = openCache(r.token);
     await _saveProfile(r.user);
     state = AsyncData(r.user);
   }

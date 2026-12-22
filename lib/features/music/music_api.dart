@@ -1,7 +1,9 @@
+import 'dart:typed_data';
+
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart'
-    show defaultTargetPlatform, kIsWeb, TargetPlatform;
+    show ValueNotifier, defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio/just_audio.dart';
 
@@ -9,7 +11,13 @@ import '../../core/network/dio_client.dart';
 import '../../core/storage/audio_cache_stub.dart'
     if (dart.library.io) '../../core/storage/audio_cache.dart';
 import '../../core/storage/session_cache.dart';
+import '../../core/storage/cover_cache.dart';
 import '../auth/state/auth_controller.dart';
+
+import 'song_lyrics.dart';
+export 'song_lyrics.dart';
+
+part 'studio_api.dart';
 
 bool get usesIOSPlayer =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
@@ -70,6 +78,11 @@ class Track {
   final String title, status, visibility;
   final int? seconds;
   final String artist;
+  final List<({int id, String name, String role})> credits;
+  final String description;
+  final int? albumId, number;
+  final String? releaseDate;
+  final DateTime? scheduledAt;
   final String? cover;
   final bool liked;
   Track(Json data)
@@ -79,6 +92,23 @@ class Track {
       visibility = data['visibility'],
       seconds = data['duration_sec'],
       artist = data['artists'] ?? '',
+      credits = [
+        for (final row
+            in (data['artist_details'] as List? ?? []).whereType<Json>())
+          if (row['id'] is int && row['name'] is String)
+            (
+              id: row['id'] as int,
+              name: row['name'] as String,
+              role: row['role'] == 'featured'
+                  ? 'Featured Artist'
+                  : 'Main Artist',
+            ),
+      ],
+      description = data['description'] ?? '',
+      albumId = data['album_id'],
+      number = data['track_number'],
+      releaseDate = data['release_date'],
+      scheduledAt = DateTime.tryParse(data['scheduled_at'] ?? '')?.toLocal(),
       cover = data['cover_url'],
       liked = data['is_liked'] ?? false;
   bool get pending => status != 'ready' && status != 'failed';
@@ -91,10 +121,99 @@ class MusicApi {
   final SessionCache? _cache;
   final AudioCache? _audio;
   final Dio api, storage;
+  final artistPhoto = ValueNotifier<({String url, Uint8List? bytes})?>(null);
+  final pendingArtistPhoto = ValueNotifier<Uint8List?>(null);
+  final albumPreviews = CoverPreviews();
+  final trackPreviews = CoverPreviews();
+  int _photoRevision = 0;
+
+  static const _photoKey = 'artist-photo';
+  late final Future<void> _restorePhoto = _loadPhoto();
+
+  Future<void> _loadPhoto() async {
+    final saved = await _cache?.read<String>(_photoKey, (v) => v as String);
+    if (saved != null && artistPhoto.value == null) {
+      artistPhoto.value = (url: saved, bytes: null);
+    }
+  }
+
+  Future<void> _setPhoto(String? url, [Uint8List? bytes]) async {
+    if (url == null || url.isEmpty) {
+      artistPhoto.value = null;
+      await _cache?.remove(_photoKey);
+      return;
+    }
+    artistPhoto.value = (url: url, bytes: bytes);
+    await _cache?.write(_photoKey, url, const Duration(days: 30));
+    if (bytes != null && _cache != null) {
+      try {
+        await coverCache.putFile(url, bytes);
+      } catch (_) {
+        // The upload succeeded even if local storage is unavailable.
+      }
+    }
+  }
+
+  Future<Json> _artistData() async {
+    final revision = ++_photoRevision;
+    if (artistPhoto.value == null && _cache != null) {
+      await _restorePhoto;
+    }
+    late final Json data;
+    try {
+      data = (await api.get<Json>('/me/artist')).data!;
+    } on DioException catch (e) {
+      if (revision == _photoRevision && e.response?.statusCode == 404) {
+        await _setPhoto(null);
+      }
+      rethrow;
+    }
+    final url = data['image_url'] as String?;
+    // A read started before a successful upload must not replace its preview.
+    if (revision == _photoRevision && url != artistPhoto.value?.url) {
+      await _setPhoto(url);
+    }
+    return data;
+  }
+
+  bool catalogChanged = false;
+  void Function()? pauseListener;
+  String? _country;
+  bool _countryLoaded = false;
+
+  Future<String?> listeningCountry() async {
+    if (!_countryLoaded) {
+      final saved = await _cache?.read<String>(
+        'listening-country',
+        (v) => v as String,
+      );
+      if (!_countryLoaded) _country = saved;
+      _countryLoaded = true;
+    }
+    return _country;
+  }
+
+  Future<void> setListeningCountry(String? code) async {
+    final value = code?.trim().toUpperCase();
+    if (value != null && !RegExp(r'^[A-Z]{2}$').hasMatch(value)) {
+      throw const FormatException('Enter a two-letter country code.');
+    }
+    _countryLoaded = true;
+    _country = value;
+    if (value == null) {
+      await _cache?.remove('listening-country');
+    } else {
+      await _cache?.write(
+        'listening-country',
+        value,
+        const Duration(days: 365),
+      );
+    }
+  }
 
   Future<String?> artist() async {
     try {
-      return (await api.get<Json>('/me/artist')).data!['name'] as String;
+      return (await _artistData())['name'] as String;
     } on DioException catch (e) {
       if (e.response?.statusCode == 404) return null;
       rethrow;
@@ -104,27 +223,42 @@ class MusicApi {
   Future<void> createArtist(String name, String username) =>
       api.post('/artists', data: {'name': name, 'username': username});
 
-  Future<String?> lyrics(int id) async {
+  Future<SongLyrics?> lyrics(int id) async {
+    final key = 'timed-lyrics/$id';
     try {
-      final key = 'lyrics/$id';
-      final cached = await _cache?.read<String>(
-        key,
-        (value) => value as String,
-      );
-      if (cached != null) return cached;
       final response = await api.get<Json>('/tracks/$id/lyrics');
-      final text = response.data?['lyrics'];
-      if (text is! String || text.trim().isEmpty) return null;
-      await _cache?.write(key, text.trim(), const Duration(days: 7));
-      return text.trim();
-    } on DioException {
-      return null;
+      final data = response.data;
+      if (data == null || data['lyrics'] is! String) return null;
+      final lyrics = SongLyrics.fromJson(data);
+      if (lyrics.text.isEmpty) return null;
+      await _cache?.write(key, data, const Duration(days: 7));
+      return lyrics;
+    } on DioException catch (e) {
+      if (e.response != null) {
+        if (e.response?.statusCode == 404) await _cache?.remove(key);
+        return null;
+      }
+      return _cache?.read<SongLyrics>(
+        key,
+        (v) => SongLyrics.fromJson(v as Json),
+      );
     }
   }
 
+  Future<String> lyricSource(int id) async =>
+      (await api.get<Json>('/me/tracks/$id/lyrics')).data!['lyrics'] as String;
+
+  Future<void> saveLyrics(int id, String source) async {
+    await api.put('/me/tracks/$id/lyrics', data: {'lyrics': source});
+    await _cache?.remove('timed-lyrics/$id');
+  }
+
   Future<List<Track>> tracks() async {
+    final before = trackPreviews.value;
     final result = await api.get<List>('/me/tracks');
-    return result.data!.cast<Json>().map(Track.new).toList();
+    final tracks = result.data!.cast<Json>().map(Track.new).toList();
+    trackPreviews.reconcile(before, {for (final t in tracks) t.id: t.cover});
+    return tracks;
   }
 
   Future<Json> ticket(String mime, int size) async => (await api.post<Json>(
@@ -132,12 +266,30 @@ class MusicApi {
     data: {'content_type': mime, 'size': size},
   )).data!;
 
+  Future<void> cancelUpload(String id) async {
+    try {
+      await api.delete('/uploads/$id');
+    } on DioException catch (e) {
+      // A lost registration response may mean the ticket already became a track.
+      if (e.response?.statusCode != 404) rethrow;
+    }
+  }
+
+  Future<void> retryTrack(int id) async {
+    await api.post('/tracks/$id/retry');
+  }
+
+  Future<void> deleteFailedTrack(int id) async {
+    await api.delete('/tracks/$id', queryParameters: {'only_failed': true});
+  }
+
   Future<void> put(
     Json ticket,
     PlatformFile file,
     int size,
-    ProgressCallback progress,
-  ) async {
+    ProgressCallback progress, {
+    CancelToken? cancelToken,
+  }) async {
     await storage.put(
       ticket['upload_url'],
       data: file.readAsByteStream(),
@@ -151,13 +303,20 @@ class MusicApi {
         responseType: ResponseType.plain,
       ),
       onSendProgress: progress,
+      cancelToken: cancelToken,
     );
   }
 
-  Future<void> register(String id, String title) => api.post(
-    '/tracks',
-    data: {'upload_id': id, 'title': title, 'rights_confirmed': true},
-  );
+  Future<void> register(String id, String title, {String description = ''}) =>
+      api.post(
+        '/tracks',
+        data: {
+          'upload_id': id,
+          'title': title,
+          if (description.isNotEmpty) 'description': description,
+          'rights_confirmed': true,
+        },
+      );
 
   Future<Map<String, List<int>>> homeSongs() async {
     Map<String, List<int>> decode(dynamic data) => {
@@ -195,6 +354,29 @@ class MusicApi {
     return tracks;
   }
 
+  Future<bool> isFollowing(int artistId) async {
+    var offset = 0;
+    while (true) {
+      final rows = (await api.get<List>(
+        '/me/following',
+        queryParameters: {'limit': 100, 'offset': offset},
+      )).data!;
+      if (rows.any((artist) => artist['id'] == artistId)) return true;
+      if (rows.length < 100) return false;
+      offset += rows.length;
+    }
+  }
+
+  Future<void> setFollowing(int artistId, bool following) async {
+    final route = '/artists/$artistId/follow';
+    if (following) {
+      await api.post(route);
+    } else {
+      await api.delete(route);
+    }
+    await _cache?.remove('home');
+  }
+
   Future<void> like(int id, bool liked) async {
     final path = '/tracks/$id/like';
     if (liked) {
@@ -206,9 +388,14 @@ class MusicApi {
   }
 
   Future<void> reportPlay(int id, int seconds) async {
+    final country = await listeningCountry();
     await api.post(
       '/plays',
-      data: {'track_id': id, 'seconds_listened': seconds},
+      data: {
+        'track_id': id,
+        'seconds_listened': seconds,
+        'country_code': ?country,
+      },
     );
   }
 
@@ -264,8 +451,9 @@ extension PlaybackSource on MusicApi {
     }
     if (!isCurrent()) return null;
     if (!url.startsWith('http://127.0.0.1:') &&
-        !Uri.parse(url).fragment.startsWith('noise7-'))
+        !Uri.parse(url).fragment.startsWith('noise7-')) {
       return null;
+    }
     final cache = _audio;
     if (cache == null) return null;
     return (position, nextId) => cache.prefetch(url, position, nextId, api);

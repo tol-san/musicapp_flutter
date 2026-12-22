@@ -1,17 +1,24 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:file_picker/file_picker.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/network/dio_client.dart';
 import '../auth/state/auth_controller.dart';
+import 'artist_photo.dart';
 import 'music_api.dart';
+import 'player_title.dart';
 
-const purple = Color(0xff57058e);
-const heading = TextStyle(fontSize: 20, fontWeight: FontWeight.w600);
+part 'upload_widgets.dart';
+part 'studio_common.dart';
+part 'studio_reports.dart';
+part 'studio_catalog.dart';
 
 class StudioPage extends ConsumerStatefulWidget {
   const StudioPage({super.key});
@@ -23,10 +30,13 @@ class _StudioPageState extends ConsumerState<StudioPage> {
   final name = TextEditingController(),
       handle = TextEditingController(),
       title = TextEditingController();
+  int tab = 1, days = 30;
+  bool showTracks = false;
+  bool retryingRegistration = false;
+  int revision = 0;
+  CancelToken? transfer;
   String? artist, loadError, error, stage, ticketId;
-  List<Track> tracks = [];
-  bool loading = true, rights = false;
-  Timer? poll;
+  bool loading = true;
   PlatformFile? file;
   int size = 0;
   double? progress;
@@ -40,35 +50,31 @@ class _StudioPageState extends ConsumerState<StudioPage> {
 
   @override
   void dispose() {
-    poll?.cancel();
     name.dispose();
     handle.dispose();
+    transfer?.cancel();
     title.dispose();
     super.dispose();
   }
 
   Future<void> refresh() async {
-    poll?.cancel();
     setState(() {
       loading = true;
       loadError = null;
     });
     try {
-      artist ??= await api.artist();
-      if (!mounted) return;
-      if (artist != null) tracks = await api.tracks();
-      if (mounted && tracks.any((t) => t.pending)) {
-        poll = Timer(const Duration(seconds: 5), refresh);
-      }
+      artist = await api.artist();
     } catch (e) {
-      loadError = apiError(e);
+      if (mounted) loadError = apiError(e);
     } finally {
       if (mounted) setState(() => loading = false);
     }
   }
 
   Future<void> run(String label, Future<void> Function() action) async {
+    if (stage != null) return;
     setState(() {
+      retryingRegistration = ticketId != null;
       stage = label;
       error = null;
     });
@@ -117,36 +123,78 @@ class _StudioPageState extends ConsumerState<StudioPage> {
     }
     file = selected;
     size = bytes;
-    rights = false;
     title.text = selected.name.substring(0, selected.name.lastIndexOf('.'));
   });
 
-  Future<void> upload() => run('Preparing upload…', () async {
+  Future<void> upload() async {
+    FocusScope.of(context).unfocus();
     final song = title.text.trim();
     if (song.isEmpty || utf8.encode(song).length > 200) {
-      throw const FormatException('Enter a title up to 200 UTF-8 bytes.');
+      setState(() => error = 'Enter a title up to 200 UTF-8 bytes.');
+      return;
     }
-    if (!rights || file == null) return;
+    if (file == null) return;
+    await sendTrack(song);
+  }
+
+  Future<void> sendTrack(String song) => run('Preparing upload…', () async {
     if (ticketId == null) {
-      final ticket = await api.ticket(
+      final client = api;
+      final ticket = await client.ticket(
         formats[file!.extension!.toLowerCase()]!,
         size,
       );
-      if (!mounted) return;
-      setState(() => stage = 'Uploading…');
+      final uploadId = ticket['upload_id'] as String;
+      if (!mounted) {
+        await client.cancelUpload(uploadId);
+        return;
+      }
+      final token = CancelToken();
+      setState(() {
+        stage = 'Uploading…';
+        transfer = token;
+        progress = 0;
+      });
       try {
-        await api.put(ticket, file!, size, (sent, total) {
-          if (mounted) setState(() => progress = sent / size);
-        });
+        await client.put(ticket, file!, size, (sent, total) {
+          if (mounted && transfer == token && !token.isCancelled) {
+            final fraction = (sent / size).clamp(0.0, 1.0).toDouble();
+            if ((fraction * 100).floor() != ((progress ?? 0) * 100).floor()) {
+              setState(() => progress = fraction);
+            }
+          }
+        }, cancelToken: token);
+        if (!mounted || token.isCancelled) return;
       } catch (_) {
-        if (!mounted) return;
+        if (!mounted || token.isCancelled) return;
         // A lost PUT response may still mean the object exists.
-        ticketId = ticket['upload_id'];
+        ticketId = uploadId;
         throw const FormatException(
           'Storage did not confirm the upload. Retry registration first, or start over if the file is missing.',
         );
+      } finally {
+        transfer = null;
+        if (token.isCancelled) {
+          if (mounted) setState(() => stage = 'Cancelling upload…');
+          try {
+            await client.cancelUpload(uploadId);
+          } catch (_) {
+            throw const FormatException(
+              'Transfer stopped. The server could not confirm cancellation. The unused ticket will expire automatically.',
+            );
+          }
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Upload cancelled. Your track details are still here.',
+                ),
+              ),
+            );
+          }
+        }
       }
-      ticketId = ticket['upload_id'];
+      ticketId = uploadId;
     }
     if (!mounted) return;
     setState(() {
@@ -155,14 +203,37 @@ class _StudioPageState extends ConsumerState<StudioPage> {
     });
     await api.register(ticketId!, song);
     if (!mounted) return;
+    setState(() {
+      reset();
+      revision++;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('“$song” uploaded privately.'),
+        action: SnackBarAction(
+          label: 'View tracks',
+          onPressed: () {
+            if (mounted) {
+              setState(() {
+                tab = 1;
+                showTracks = true;
+              });
+            }
+          },
+        ),
+      ),
+    );
+  });
+
+  Future<void> startOver() => run('Closing upload…', () async {
+    await api.cancelUpload(ticketId!);
+    if (!mounted) return;
     reset();
-    await refresh();
   });
 
   void reset() {
     ticketId = null;
     file = null;
-    rights = false;
     title.clear();
     error = null;
   }
@@ -173,194 +244,277 @@ class _StudioPageState extends ConsumerState<StudioPage> {
     final user = ref.watch(authControllerProvider).value;
     final busy = stage != null;
     final locked = busy || ticketId != null;
+    final hasArtist = artist != null;
+    final sending = busy && file != null;
+    final showRetry = busy ? retryingRegistration : ticketId != null;
     return Theme(
       data: ThemeData(
-        colorSchemeSeed: purple,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: Colors.black,
+          dynamicSchemeVariant: DynamicSchemeVariant.monochrome,
+          primary: Colors.black,
+          surface: Colors.white,
+          onSurface: Colors.black,
+          error: const Color(0xffb3261e),
+        ),
+        snackBarTheme: const SnackBarThemeData(
+          backgroundColor: Colors.black,
+          contentTextStyle: TextStyle(
+            color: Colors.white,
+            fontFamily: 'Poppins',
+          ),
+        ),
         fontFamily: 'Poppins',
-        inputDecorationTheme: const InputDecorationTheme(
-          border: OutlineInputBorder(),
+        scaffoldBackgroundColor: _canvas,
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: Colors.white,
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: const BorderSide(color: _line),
+          ),
         ),
       ),
-      child: Scaffold(
-        backgroundColor: const Color(0xfffaf8fc),
-        appBar: AppBar(
-          title: Text('Hello ${user?.displayName ?? user?.email}'),
-          actions: [
-            IconButton(
-              tooltip: 'Sign out',
-              icon: const Icon(Icons.logout),
-              onPressed: busy
-                  ? null
-                  : () => ref.read(authControllerProvider.notifier).logout(),
+      child: PopScope(
+        canPop: !sending,
+        child: Scaffold(
+          appBar: AppBar(
+            backgroundColor: _canvas,
+            surfaceTintColor: Colors.transparent,
+            automaticallyImplyLeading: !sending,
+            centerTitle: true,
+            title: const Text(
+              'Creator Studio',
+              style: TextStyle(
+                color: _ink,
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+              ),
             ),
-          ],
-        ),
-        body: SafeArea(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 620),
-              child: ListView(
-                padding: const EdgeInsets.all(20),
-                children: [
-                  const Text(
-                    'Music studio',
-                    style: TextStyle(fontSize: 30, fontWeight: FontWeight.w600),
+            actions: [
+              IconButton(
+                tooltip: 'Sign out',
+                icon: const Icon(Icons.logout_rounded, size: 21),
+                onPressed: busy
+                    ? null
+                    : () => ref.read(authControllerProvider.notifier).logout(),
+              ),
+            ],
+          ),
+          bottomNavigationBar: !hasArtist
+              ? null
+              : NavigationBar(
+                  selectedIndex: tab,
+                  height: 70,
+                  backgroundColor: Colors.white,
+                  indicatorColor: const Color(0xffe4edff),
+                  labelTextStyle: const WidgetStatePropertyAll(
+                    TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
                   ),
-                  if (loading && artist == null)
-                    const LinearProgressIndicator()
-                  else if (artist != null || loadError == null)
-                    Card(
-                      color: Colors.white,
-                      elevation: 0,
-                      margin: const EdgeInsets.symmetric(vertical: 16),
-                      child: Padding(
-                        padding: const EdgeInsets.all(18),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          spacing: 14,
+                  onDestinationSelected: (i) {
+                    FocusScope.of(context).unfocus();
+                    setState(() => tab = i);
+                  },
+                  destinations: const [
+                    NavigationDestination(
+                      icon: Icon(Icons.grid_view_rounded),
+                      label: 'Overview',
+                    ),
+                    NavigationDestination(
+                      icon: Icon(Icons.library_music_outlined),
+                      label: 'Music',
+                    ),
+                    NavigationDestination(
+                      icon: Icon(Icons.insights_rounded),
+                      label: 'Audience',
+                    ),
+                    NavigationDestination(
+                      icon: Icon(Icons.album_outlined),
+                      label: 'Releases',
+                    ),
+                    NavigationDestination(
+                      icon: Icon(Icons.person_outline),
+                      label: 'Profile',
+                    ),
+                  ],
+                ),
+          body: SafeArea(
+            top: false,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 600),
+                child: Column(
+                  children: [
+                    if (hasArtist && tab == 1)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+                        child: Row(
                           children: [
-                            if (artist == null) ...[
-                              const Text(
-                                'Create your artist profile',
-                                style: heading,
-                              ),
-                              const Text(
-                                'Use a verified account. You only need to do this once.',
-                              ),
-                              TextField(
-                                controller: name,
-                                enabled: !busy,
-                                decoration: const InputDecoration(
-                                  labelText: 'Artist name',
-                                ),
-                              ),
-                              TextField(
-                                controller: handle,
-                                enabled: !busy,
-                                decoration: const InputDecoration(
-                                  labelText: 'Username',
-                                  prefixText: '@',
-                                  helperText:
-                                      '3–32 letters, numbers or underscores',
-                                  helperMaxLines: 2,
-                                ),
-                              ),
-                              FilledButton(
-                                onPressed: busy ? null : create,
-                                child: const Text('Create profile'),
-                              ),
-                            ] else ...[
-                              Text('Upload as $artist', style: heading),
-                              const Text(
-                                'MP3, WAV, FLAC, M4A, AAC or Ogg\nUp to 200 MiB and 15 minutes',
-                              ),
-                              OutlinedButton.icon(
-                                onPressed: locked ? null : pick,
-                                icon: const Icon(Icons.audio_file_outlined),
-                                label: Text(
-                                  file == null
-                                      ? 'Choose audio'
-                                      : 'Change audio',
-                                ),
-                              ),
-                              if (file != null) ...[
-                                Text(
-                                  '${file!.name} · ${(size / 1048576).toStringAsFixed(2)} MiB',
-                                ),
-                                TextField(
-                                  controller: title,
-                                  enabled: !locked,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Track title',
+                            Expanded(
+                              child: SegmentedButton<bool>(
+                                segments: const [
+                                  ButtonSegment(
+                                    value: false,
+                                    label: Text('Upload audio'),
                                   ),
-                                ),
-                                CheckboxListTile(
-                                  contentPadding: EdgeInsets.zero,
-                                  controlAffinity:
-                                      ListTileControlAffinity.leading,
-                                  value: rights,
-                                  onChanged: locked
-                                      ? null
-                                      : (v) => setState(() => rights = v!),
-                                  title: const Text(
-                                    'I have the rights to upload this audio.',
+                                  ButtonSegment(
+                                    value: true,
+                                    label: Text('Tracks'),
                                   ),
-                                ),
-                                FilledButton.icon(
-                                  onPressed: busy || !rights ? null : upload,
-                                  icon: const Icon(Icons.lock_outline),
-                                  label: Text(
-                                    ticketId == null
-                                        ? 'Upload privately'
-                                        : 'Retry registration',
-                                  ),
-                                ),
-                                if (ticketId != null && !busy)
-                                  TextButton(
-                                    onPressed: () => setState(reset),
-                                    child: const Text('Start over'),
-                                  ),
-                              ],
-                            ],
-                            if (busy) ...[
-                              LinearProgressIndicator(value: progress),
-                              Text(stage!),
-                            ],
-                            if (error != null)
-                              Text(
-                                error!,
-                                style: const TextStyle(color: Colors.red),
+                                ],
+                                showSelectedIcon: false,
+                                selected: {showTracks},
+                                onSelectionChanged: (s) =>
+                                    setState(() => showTracks = s.first),
                               ),
+                            ),
                           ],
                         ),
                       ),
-                    ),
-                  if (artist != null) ...[
-                    Row(
-                      children: [
-                        const Expanded(
-                          child: Text('My tracks', style: heading),
-                        ),
-                        IconButton(
-                          tooltip: 'Refresh tracks',
-                          onPressed: loading || busy ? null : refresh,
-                          icon: const Icon(Icons.refresh),
-                        ),
-                      ],
-                    ),
-                    if (tracks.isEmpty && !loading && loadError == null)
-                      const Text(
-                        'Your private preview will appear here after upload.',
+                    if (hasArtist && (tab != 1 || showTracks) && sending)
+                      TextButton.icon(
+                        onPressed: () => setState(() {
+                          tab = 1;
+                          showTracks = false;
+                        }),
+                        icon: const Icon(Icons.cloud_upload_outlined),
+                        label: Text(stage!),
                       ),
-                    for (final track in tracks)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(track.title),
-                        subtitle: Text(
-                          '${track.visibility} · ${track.pending ? "processing" : track.status}${track.seconds == null ? "" : " · ${track.seconds}s"}',
-                        ),
-                        trailing: track.status == 'ready'
-                            ? IconButton.filled(
-                                tooltip: 'Stream track',
-                                icon: const Icon(Icons.play_arrow),
-                                onPressed: () => showModalBottomSheet(
-                                  context: context,
-                                  useSafeArea: true,
-                                  builder: (_) => _Player(track, api),
-                                ),
-                              )
-                            : Icon(
-                                track.pending
-                                    ? Icons.schedule
-                                    : Icons.error_outline,
+                    Expanded(
+                      child: !hasArtist || (tab == 1 && !showTracks)
+                          ? ListView(
+                              keyboardDismissBehavior:
+                                  ScrollViewKeyboardDismissBehavior.onDrag,
+                              padding: const EdgeInsets.fromLTRB(
+                                20,
+                                12,
+                                20,
+                                36,
                               ),
-                      ),
+                              children: [
+                                if (loading && !hasArtist)
+                                  const LinearProgressIndicator()
+                                else if (hasArtist || loadError == null) ...[
+                                  if (!hasArtist) ...[
+                                    const Text(
+                                      'Create your artist profile',
+                                      style: TextStyle(
+                                        fontSize: 27,
+                                        height: 1.25,
+                                        color: _ink,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      'Hello ${user?.displayName ?? user?.email ?? "there"}. Set up your artist name before your first upload.',
+                                      style: _hint,
+                                    ),
+                                    const SizedBox(height: 22),
+                                    TextField(
+                                      controller: name,
+                                      enabled: !busy,
+                                      textInputAction: TextInputAction.next,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Artist name',
+                                      ),
+                                    ),
+                                    const SizedBox(height: 16),
+                                    TextField(
+                                      controller: handle,
+                                      enabled: !busy,
+                                      autocorrect: false,
+                                      enableSuggestions: false,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Username',
+                                        prefixText: '@',
+                                        helperText: '3–32 letters, numbers or underscores',
+                                        helperMaxLines: 2,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 20),
+                                    FilledButton(
+                                      style: _actionStyle,
+                                      onPressed: busy ? null : create,
+                                      child: const Text('Create profile'),
+                                    ),
+                                  ] else ...[
+                                    if (file == null)
+                                      _AudioPicker(onPick: locked ? null : pick)
+                                    else ...[
+                                      _AudioFile(
+                                        name: file!.name,
+                                        size: size,
+                                        onRemove: locked
+                                            ? null
+                                            : () => setState(reset),
+                                      ),
+                                      const SizedBox(height: 22),
+                                      TextField(
+                                        controller: title,
+                                        enabled: !locked,
+                                        textInputAction: TextInputAction.done,
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w400,
+                                        ),
+                                        decoration: const InputDecoration(
+                                          labelText: 'Track title',
+                                        ),
+                                      ),
+                                      const SizedBox(height: 16),
+                                      FilledButton(
+                                        style: _actionStyle,
+                                        onPressed: busy ? null : upload,
+                                        child: Text(
+                                          showRetry
+                                              ? 'Retry registration'
+                                              : 'Upload',
+                                        ),
+                                      ),
+                                      if (showRetry)
+                                        TextButton(
+                                          onPressed: busy ? null : startOver,
+                                          child: const Text('Start over'),
+                                        ),
+                                    ],
+                                  ],
+                                  if (busy) ...[
+                                    const SizedBox(height: 16),
+                                    _UploadProgress(
+                                      stage: stage!,
+                                      progress: progress,
+                                      cancel: transfer == null
+                                          ? null
+                                          : () => transfer?.cancel(),
+                                    ),
+                                  ],
+                                  if (error != null) _Notice(error!, isError: true),
+                                ],
+                                if (loadError != null) ...[
+                                  _Notice(loadError!, isError: true),
+                                  TextButton(
+                                    onPressed: loading || busy ? null : refresh,
+                                    child: const Text('Retry'),
+                                  ),
+                                ],
+                              ],
+                            )
+                          : switch (tab) {
+                              0 || 2 => _Reports(
+                                api: api,
+                                days: days,
+                                audience: tab == 2,
+                                onDays: (d) => setState(() => days = d),
+                              ),
+                              1 => _tracks(api, revision),
+                              3 => _albums(api),
+                              _ => _profile(api),
+                            },
+                    ),
                   ],
-                  if (loadError != null) ...[
-                    Text(loadError!),
-                    TextButton(onPressed: refresh, child: const Text('Retry')),
-                  ],
-                ],
+                ),
               ),
             ),
           ),
@@ -368,125 +522,4 @@ class _StudioPageState extends ConsumerState<StudioPage> {
       ),
     );
   }
-}
-
-class _Player extends StatefulWidget {
-  const _Player(this.track, this.api);
-  final Track track;
-  final MusicApi api;
-  @override
-  State<_Player> createState() => _PlayerState();
-}
-
-class _PlayerState extends State<_Player> {
-  final player = createMusicPlayer();
-  late final StreamSubscription<PlayerException> errors;
-  String? error;
-  @override
-  void initState() {
-    super.initState();
-    errors = player.errorStream.listen((_) => failed());
-    start();
-  }
-
-  void failed() {
-    if (mounted) {
-      setState(
-        () => error = 'Playback failed. Check the media server and retry.',
-      );
-    }
-  }
-
-  Future<void> start() async {
-    setState(() => error = null);
-    try {
-      await widget.api.loadStream(
-        widget.track.id,
-        player.setUrl,
-        () => mounted,
-      );
-      if (mounted) await player.play();
-    } catch (e) {
-      if (mounted) {
-        setState(
-          () => error = apiError(e) == 'Something went wrong'
-              ? 'Cannot play this stream. Try again.'
-              : apiError(e),
-        );
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    errors.cancel();
-    player.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => SafeArea(
-    child: Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        spacing: 12,
-        children: [
-          const Text('HLS stream'),
-          Text(
-            widget.track.title,
-            style: heading,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-          if (error != null) ...[
-            Text(error!),
-            TextButton(onPressed: start, child: const Text('Retry playback')),
-          ] else
-            StreamBuilder(
-              stream: player.playerStateStream,
-              builder: (_, snapshot) {
-                final state = snapshot.data;
-                if (state == null ||
-                    [
-                      ProcessingState.idle,
-                      ProcessingState.loading,
-                      ProcessingState.buffering,
-                    ].contains(state.processingState)) {
-                  return const LinearProgressIndicator();
-                }
-                final done = state.processingState == ProcessingState.completed;
-                return Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    IconButton.filled(
-                      icon: Icon(
-                        done
-                            ? Icons.replay
-                            : state.playing
-                            ? Icons.pause
-                            : Icons.play_arrow,
-                      ),
-                      onPressed: done
-                          ? start
-                          : state.playing
-                          ? player.pause
-                          : player.play,
-                    ),
-                    StreamBuilder(
-                      stream: player.positionStream,
-                      builder: (_, s) => Text('  ${s.data?.inSeconds ?? 0} s'),
-                    ),
-                  ],
-                );
-              },
-            ),
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    ),
-  );
 }

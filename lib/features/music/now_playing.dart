@@ -202,10 +202,30 @@ class _NowPlaying extends StatelessWidget {
                                           }
                                         },
                                       ),
-                                      _LyricsButton(
-                                        player,
-                                        title,
-                                        key: ValueKey(player.index),
+                                      TextButton(
+                                        onPressed: () =>
+                                            _openSongInfo(context, player),
+                                        style: TextButton.styleFrom(
+                                          foregroundColor: _white,
+                                          padding: EdgeInsets.zero,
+                                        ),
+                                        child: const Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              Icons.keyboard_arrow_up_rounded,
+                                              size: 22,
+                                            ),
+                                            Text(
+                                              'Lyrics',
+                                              style: TextStyle(
+                                                fontSize: 15,
+                                                fontWeight: _bold,
+                                                height: 1.2,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                       _Control(
                                         'Queue',
@@ -588,70 +608,5 @@ class _Control extends StatelessWidget {
     padding: EdgeInsets.zero,
     color: active ? _ink : _white,
     icon: Icon(icon),
-  );
-}
-
-class _LyricsButton extends StatefulWidget {
-  const _LyricsButton(this.player, this.title, {super.key});
-  final _Player player;
-  final String title;
-
-  @override
-  State<_LyricsButton> createState() => _LyricsButtonState();
-}
-
-class _LyricsButtonState extends State<_LyricsButton> {
-  late final _lyrics = widget.player.api?.lyrics(
-    widget.player.tracks[widget.player.index].id,
-  );
-
-  @override
-  Widget build(BuildContext context) => FutureBuilder<String?>(
-    future: _lyrics,
-    builder: (context, snapshot) {
-      final lyrics = snapshot.data;
-      return TextButton(
-        onPressed: lyrics == null
-            ? null
-            : () => showModalBottomSheet<void>(
-                context: context,
-                showDragHandle: true,
-                builder: (_) => SafeArea(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(32),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          widget.title,
-                          style: const TextStyle(
-                            fontWeight: _bold,
-                            fontSize: 20,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        Text(lyrics),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-        style: TextButton.styleFrom(
-          foregroundColor: _white,
-          disabledForegroundColor: Colors.white38,
-          padding: EdgeInsets.zero,
-        ),
-        child: const Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.keyboard_arrow_up_rounded, size: 22),
-            Text(
-              'Lyrics',
-              style: TextStyle(fontSize: 15, fontWeight: _bold, height: 1.2),
-            ),
-          ],
-        ),
-      );
-    },
   );
 }

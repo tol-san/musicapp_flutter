@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Directory, File;
 import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart' as media;
@@ -8,12 +9,16 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:share_plus/share_plus.dart' show SharePlus, ShareParams;
+import 'package:path_provider/path_provider.dart';
 
 import '../../core/storage/cover_cache.dart';
+import 'artist_photo.dart';
 import 'music_api.dart';
 import 'player_title.dart';
 part 'now_playing.dart';
 part 'listener.dart';
+part 'lyrics_page.dart';
 part 'music_service.dart';
 
 const _ink = Color(0xff102838);
@@ -67,7 +72,7 @@ class HomePage extends StatefulWidget {
   final MusicApi? api;
   final AudioPlayer? audio;
   final String? displayName;
-  final VoidCallback? onProfile;
+  final FutureOr<void> Function()? onProfile;
   @override
   State<HomePage> createState() => _HomePageState();
 }
@@ -82,8 +87,15 @@ class _HomePageState extends State<HomePage> {
     if (widget.api == null) {
       player = _Player.preview();
     } else {
+      widget.api!.artist().ignore();
       load();
     }
+  }
+
+  @override
+  void didUpdateWidget(HomePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.api != widget.api) widget.api?.artist().ignore();
   }
 
   Future<void> load() async {
@@ -114,7 +126,28 @@ class _HomePageState extends State<HomePage> {
   }
 
   String? get displayName => widget.displayName;
-  VoidCallback? get onProfile => widget.onProfile;
+  Future<void> _studio() async {
+    final api = widget.api;
+    api?.pauseListener = () {
+      if (mounted && player?.playing == true) player?.togglePlaying();
+    };
+    try {
+      await widget.onProfile?.call();
+    } finally {
+      api?.pauseListener = null;
+    }
+    if (!mounted || api == null || !api.catalogChanged) return;
+    // Leave an active listener queue undisturbed.
+    if (player?.playing == true || player?.busy == true) return;
+    api.catalogChanged = false;
+    setState(() {
+      player?.dispose();
+      player = null;
+      failed = false;
+      sections = {};
+    });
+    await load();
+  }
 
   @override
   Widget build(BuildContext context) => Theme(
@@ -149,12 +182,14 @@ class _HomePageState extends State<HomePage> {
                     children: [
                       IconButton(
                         tooltip: 'Creator Studio',
-                        onPressed: onProfile,
+                        onPressed: widget.onProfile == null ? null : _studio,
                         padding: EdgeInsets.zero,
-                        icon: const CircleAvatar(
+                        icon: CircleAvatar(
                           radius: 19,
                           backgroundColor: Color(0xffff5969),
-                          child: _Art('profile', 36, round: true),
+                          child: widget.api == null
+                              ? const _Art('profile', 36, round: true)
+                              : ArtistPhoto(widget.api!, size: 36),
                         ),
                       ),
                       const SizedBox(width: 6),
@@ -187,6 +222,8 @@ class _HomePageState extends State<HomePage> {
                     ],
                   ),
                 ),
+                const SizedBox(height: 8),
+                const Divider(height: 1, thickness: 1, color: Color(0xffdfe2ed)),
                 if (widget.api != null)
                   if (failed || player?.queue.isEmpty == true)
                     Padding(

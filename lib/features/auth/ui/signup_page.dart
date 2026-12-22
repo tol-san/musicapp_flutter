@@ -246,9 +246,7 @@ class _SignupPageState extends ConsumerState<SignupPage> {
                       child: FilledButton(
                         style: FilledButton.styleFrom(
                           backgroundColor: _purple,
-                          disabledBackgroundColor: last
-                              ? _purple
-                              : const Color(0xff9274a8),
+                          disabledBackgroundColor: const Color(0xff9274a8),
                           foregroundColor: Colors.white,
                           minimumSize: const Size(0, 49),
                           shape: RoundedRectangleBorder(
@@ -258,21 +256,13 @@ class _SignupPageState extends ConsumerState<SignupPage> {
                           ),
                         ),
                         onPressed: _busy ? null : () => _submit(),
-                        child: _busy && last
-                            ? const SizedBox.square(
-                                dimension: 20,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white,
-                                ),
-                              )
-                            : Text(
-                                _step.action,
-                                style: _body.copyWith(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
+                        child: Text(
+                          _step.action,
+                          style: _body.copyWith(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
                     ),
                   ],

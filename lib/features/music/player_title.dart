@@ -14,6 +14,19 @@ class PlayerTitle extends StatelessWidget {
       height: 1.3,
       fontWeight: FontWeight.w600,
     );
+    return ScrollingTitle(title, style: style);
+  }
+}
+
+class ScrollingTitle extends StatelessWidget {
+  const ScrollingTitle(this.title, {super.key, required this.style});
+
+  final String title;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = DefaultTextStyle.of(context).style.merge(this.style);
     final label = Text(title, style: style, maxLines: 1, softWrap: false);
     return LayoutBuilder(
       builder: (context, box) {

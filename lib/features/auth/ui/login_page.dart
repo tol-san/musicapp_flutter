@@ -436,7 +436,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
           textStyle: _action,
         ),
         onPressed: _busy ? null : _submit,
-        child: Text(_busy ? 'Please wait…' : action),
+        child: Text(action),
       ),
       if (!keyboardOpen) ...[
         const SizedBox(height: 10),

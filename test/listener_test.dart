@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:audio_service/audio_service.dart' as media;
 import 'package:flutter_test/flutter_test.dart';
@@ -8,7 +9,27 @@ import 'package:musicapp_flutter/features/music/home_page.dart';
 import 'package:musicapp_flutter/features/music/music_api.dart';
 
 class Catalog extends Fake implements MusicApi {
+  @override
+  final artistPhoto = ValueNotifier<({String url, Uint8List? bytes})?>(null);
+  @override
+  final pendingArtistPhoto = ValueNotifier<Uint8List?>(null);
+  @override
+  Future<String?> artist() async => null;
+
+  @override
+  Future<SongLyrics?> lyrics(int id) async => null;
+
   final requested = <int>[];
+  final liked = <int>{};
+  @override
+  Future<void> like(int id, bool value) async {
+    if (value) {
+      liked.add(id);
+    } else {
+      liked.remove(id);
+    }
+  }
+
   @override
   Future<List<Track>> published() async => List.generate(
     49,

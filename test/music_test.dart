@@ -46,100 +46,121 @@ class _Auth extends AuthController {
 }
 
 void main() {
-  testWidgets(
-    'Private upload sends raw bytes, polls, and enables streaming only when ready',
-    (tester) async {
-      final picker = FilePickerPlatform.instance;
-      FilePickerPlatform.instance = _Picker();
-      addTearDown(() => FilePickerPlatform.instance = picker);
-      final api = Dio(BaseOptions(headers: {'Authorization': 'Bearer test'}));
-      final storage = Dio();
-      RequestOptions? put, registration, ticket;
-      var reads = 0;
-      storage.interceptors.add(
-        InterceptorsWrapper(
-          onRequest: (o, h) {
-            put = o;
-            h.resolve(Response(requestOptions: o, statusCode: 200));
-          },
-        ),
-      );
+  test(
+    'Upload recovery uses authenticated requests and guards failed deletion',
+    () async {
+      final requests = <RequestOptions>[];
+      final api = Dio();
       api.interceptors.add(
         InterceptorsWrapper(
-          onRequest: (o, h) {
-            Object data;
-            switch (o.path) {
-              case '/me/artist':
-                data = {'name': 'Jay'};
-              case '/me/tracks':
-                data = registration == null
-                    ? []
-                    : [
-                        {
-                          'id': 4,
-                          'visibility': 'private',
-                          'title': 'Demo',
-                          'status': ++reads == 1 ? 'processing' : 'ready',
-                        },
-                      ];
-              case '/uploads':
-                ticket = o;
-                data = {
-                  'upload_id': 'ticket',
-                  'upload_url': 'https://storage.example.org/file',
-                  'headers': {
-                    'Content-Type': 'audio/mpeg',
-                    'If-None-Match': '*',
-                  },
-                };
-              case '/tracks':
-                registration = o;
-                data = {};
-              default:
-                throw StateError(o.path);
-            }
-            h.resolve(Response(requestOptions: o, statusCode: 200, data: data));
+          onRequest: (request, handler) {
+            requests.add(request);
+            handler.resolve(Response(requestOptions: request, statusCode: 204));
           },
         ),
       );
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            authControllerProvider.overrideWith(_Auth.new),
-            musicProvider.overrideWithValue(MusicApi(api, storage)),
-          ],
-          child: const MaterialApp(home: StudioPage()),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Choose audio'));
-      await tester.pumpAndSettle();
-      final upload = find.text('Upload privately');
-      await tester.ensureVisible(upload);
-      await tester.tap(upload);
-      await tester.pumpAndSettle();
-      expect(ticket, isNull);
-      await tester.tap(find.byType(Checkbox));
-      await tester.pumpAndSettle();
-      await tester.tap(upload);
-      await tester.pumpAndSettle();
-      expect(ticket!.data, {'content_type': 'audio/mpeg', 'size': 3});
-      expect(put!.method, 'PUT');
-      expect(put!.headers['Authorization'], isNull);
-      expect(put!.headers['If-None-Match'], '*');
-      expect(put!.headers['Content-Length'], 3);
-      expect(put!.contentType, 'audio/mpeg');
-      expect(await (put!.data as Stream<Uint8List>).single, [1, 2, 3]);
-      expect(registration!.data, {
-        'upload_id': 'ticket',
-        'title': 'Demo',
-        'rights_confirmed': true,
-      });
-      expect(find.textContaining('processing'), findsOneWidget);
-      expect(find.byTooltip('Stream track'), findsNothing);
-      await tester.pump(const Duration(seconds: 5));
-      await tester.pumpAndSettle();
-      expect(find.byTooltip('Stream track'), findsOneWidget);
+      final client = MusicApi(api, Dio());
+      await client.cancelUpload('ticket');
+      await client.retryTrack(5);
+      await client.deleteFailedTrack(5);
+      expect(requests.map((r) => '${r.method} ${r.path}'), [
+        'DELETE /uploads/ticket',
+        'POST /tracks/5/retry',
+        'DELETE /tracks/5',
+      ]);
+      expect(requests.last.queryParameters['only_failed'], true);
     },
   );
+
+  testWidgets('One tap uploads audio without a dialog or loading My tracks', (
+    tester,
+  ) async {
+    final picker = FilePickerPlatform.instance;
+    FilePickerPlatform.instance = _Picker();
+    addTearDown(() => FilePickerPlatform.instance = picker);
+    final api = Dio(BaseOptions(headers: {'Authorization': 'Bearer test'}));
+    final storage = Dio();
+    RequestOptions? put, registration, ticket;
+    var reads = 0;
+    storage.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (o, h) {
+          put = o;
+          h.resolve(Response(requestOptions: o, statusCode: 200));
+        },
+      ),
+    );
+    api.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (o, h) {
+          Object data;
+          switch (o.path) {
+            case '/me/artist':
+              data = {'name': 'Jay'};
+            case '/me/tracks':
+              reads++;
+              data = [];
+            case '/uploads':
+              ticket = o;
+              data = {
+                'upload_id': 'ticket',
+                'upload_url': 'https://storage.example.org/file',
+                'headers': {'Content-Type': 'audio/mpeg', 'If-None-Match': '*'},
+              };
+            case '/tracks':
+              registration = o;
+              data = {};
+            default:
+              throw StateError(o.path);
+          }
+          h.resolve(Response(requestOptions: o, statusCode: 200, data: data));
+        },
+      ),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authControllerProvider.overrideWith(_Auth.new),
+          musicProvider.overrideWithValue(MusicApi(api, storage)),
+        ],
+        child: const MaterialApp(home: StudioPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose audio'));
+    await tester.pumpAndSettle();
+    expect(find.text('Upload music'), findsNothing);
+    expect(find.text('Upload as Jay'), findsNothing);
+    expect(find.text('Change audio'), findsNothing);
+    expect(find.byType(Checkbox), findsNothing);
+    expect(find.byType(TextField), findsOneWidget);
+    expect(find.byIcon(Icons.music_note_rounded), findsNothing);
+    final filename = tester.widget<Text>(find.text('Demo.MP3'));
+    expect(filename.style?.fontWeight, FontWeight.w400);
+    expect(filename.style?.fontSize, 13);
+    final upload = find.text('Upload');
+    final colors = Theme.of(tester.element(upload)).colorScheme;
+    expect(colors.primary, Colors.black);
+    expect(colors.surface, Colors.white);
+    expect(find.textContaining('By tapping Upload'), findsNothing);
+    await tester.ensureVisible(upload);
+    await tester.tap(upload);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(ticket!.data, {'content_type': 'audio/mpeg', 'size': 3});
+    expect(put!.method, 'PUT');
+    expect(put!.headers['Authorization'], isNull);
+    expect(put!.headers['If-None-Match'], '*');
+    expect(put!.headers['Content-Length'], 3);
+    expect(put!.contentType, 'audio/mpeg');
+    expect(await (put!.data as Stream<Uint8List>).single, [1, 2, 3]);
+    expect(registration!.data, {
+      'upload_id': 'ticket',
+      'title': 'Demo',
+      'rights_confirmed': true,
+    });
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.text('My tracks'), findsNothing);
+    expect(reads, 0);
+  });
 }

@@ -16,14 +16,18 @@ class _CodePageState extends ConsumerState<CodePage> {
   bool _busy = false;
   String? _error;
 
-  Future<void> _verify() async {
+  Future<void> _verify({bool resend = false}) async {
+    if (_busy) return;
     setState(() { _busy = true; _error = null; });
     try {
-      await ref.read(authControllerProvider.notifier)
-          .verifyCode(widget.email, _code.text.trim());
-      // router redirect moves us to '/' automatically
+      final auth = ref.read(authControllerProvider.notifier);
+      if (resend) {
+        await auth.sendCode(widget.email);
+      } else {
+        await auth.verifyCode(widget.email, _code.text.trim());
+      }
     } catch (e) {
-      setState(() => _error = apiError(e));
+      if (mounted) setState(() => _error = apiError(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -50,8 +54,7 @@ class _CodePageState extends ConsumerState<CodePage> {
             const SizedBox(height: 12),
             FilledButton(onPressed: _busy ? null : _verify, child: const Text('Verify')),
             TextButton(
-              onPressed: _busy ? null : () => ref
-                  .read(authControllerProvider.notifier).sendCode(widget.email),
+              onPressed: _busy ? null : () => _verify(resend: true),
               child: const Text('Resend code'),
             ),
           ]),
