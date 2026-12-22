@@ -430,6 +430,23 @@ class MusicApi {
     ];
   }
 
+  Future<int> createPlaylist(String name) async {
+    final response = await api.post<Json>('/playlists', data: {'name': name});
+    return response.data!['id'] as int;
+  }
+
+  Future<void> addPlaylistTrack(int playlistId, int trackId) async {
+    await api.post(
+      '/playlists/$playlistId/tracks',
+      data: {'track_id': trackId},
+    );
+  }
+
+  Future<List<Track>> similarTracks(int id) async {
+    final rows = (await api.get<List>('/tracks/$id/similar')).data!;
+    return rows.cast<Json>().map(Track.new).toList();
+  }
+
   Future<List<Track>> playlistSongs(int id) async {
     final data = (await api.get<Json>('/playlists/$id')).data!;
     return [for (final row in data['tracks']) Track(row)];

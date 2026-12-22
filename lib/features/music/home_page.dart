@@ -33,6 +33,7 @@ part 'playlists.dart';
 part 'listener_profile.dart';
 part 'lyrics_page.dart';
 part 'artist_details.dart';
+part 'track_options.dart';
 part 'music_service.dart';
 
 const _musicBackground = Color(0xff101014);
@@ -165,7 +166,8 @@ class _HomePageState extends State<HomePage> {
       final tracks = await widget.api!.published();
       if (mounted) {
         setState(() {
-          player = _Player.live(widget.api!, tracks, widget.audio);
+          player = _Player.live(widget.api!, tracks, widget.audio)
+            ..librarySession = searchSession;
           albums = {
             for (final album in tracks.map((t) => t.album).whereType<Release>())
               album.id: album,

@@ -191,6 +191,36 @@ class _Player extends ChangeNotifier {
     notifyListeners();
   }
 
+  late _SearchSession librarySession = _SearchSession();
+
+  int _registerTrack(Track song) {
+    final i = tracks.length;
+    tracks.add(song);
+    queue.add(_entry(song));
+    if (song.liked) favorites.add(i);
+    return i;
+  }
+
+  // The player identifies positions by catalog index, so move an existing
+  // entry instead of creating duplicate indices in the playback order.
+  void queueNext(Track song) {
+    if (busy) return;
+    final order = queueFromCurrent;
+    var i = tracks.indexWhere((t) => t.id == song.id);
+    if (i < 0) i = _registerTrack(song);
+    if (order.isNotEmpty && order.first == i) return;
+    order.remove(i);
+    order.insert(order.isEmpty ? 0 : 1, i);
+    if (shuffle) {
+      _shuffled = order;
+      if (_albumOrder != null && !_albumOrder!.contains(i)) _albumOrder!.add(i);
+    } else {
+      _albumOrder = order;
+    }
+    _updatePrefetch();
+    notifyListeners();
+  }
+
   void playAlbum(
     int id,
     List<Track> songs,
@@ -201,13 +231,7 @@ class _Player extends ChangeNotifier {
     final indices = {for (final (i, t) in tracks.indexed) t.id: i};
     _albumOrder = [
       for (final song in songs)
-        indices.putIfAbsent(song.id, () {
-          final i = tracks.length;
-          tracks.add(song);
-          queue.add(_entry(song));
-          if (song.liked) favorites.add(i);
-          return i;
-        }),
+        indices.putIfAbsent(song.id, () => _registerTrack(song)),
     ];
     albumId = id;
     collectionTitle = title;

@@ -256,6 +256,8 @@ class _ArtistImage extends StatelessWidget {
   }
 }
 
+enum _ArtistAction { share, follow, radio }
+
 class _ArtistDetails extends StatefulWidget {
   const _ArtistDetails(
     this.player,
@@ -329,6 +331,108 @@ class _ArtistDetailsState extends State<_ArtistDetails> {
       }
     } finally {
       if (mounted) setState(() => saving = false);
+    }
+  }
+
+  bool openingRadio = false;
+
+  Future<void> artistOptions() async {
+    final action = await _songSheet<_ArtistAction>(
+      context,
+      (ctx) => [
+        ListTile(
+          leading: CircleAvatar(
+            radius: 24,
+            backgroundColor: _musicSurface,
+            child: ClipOval(
+              child: SizedBox.square(
+                dimension: 48,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    const Icon(Icons.person_rounded, color: _musicMuted),
+                    _ArtistImage(widget.photo, lead.name),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          title: Text(lead.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+        ),
+        const Divider(height: 16, color: Colors.white12),
+        ListTile(
+          leading: const Icon(Icons.share_outlined),
+          title: const Text('Share'),
+          onTap: () => Navigator.pop(ctx, _ArtistAction.share),
+        ),
+        ListTile(
+          leading: Icon(
+            following == true
+                ? Icons.close_rounded
+                : Icons.person_add_alt_rounded,
+          ),
+          title: Text(
+            following == true
+                ? 'Stop Following'
+                : following == null && !saving
+                ? 'Retry follow status'
+                : 'Follow',
+          ),
+          enabled: !saving,
+          onTap: saving ? null : () => Navigator.pop(ctx, _ArtistAction.follow),
+        ),
+        if (songs.isNotEmpty)
+          ListTile(
+            leading: const Icon(Icons.sensors_rounded),
+            title: const Text('Go to artist radio'),
+            enabled: !player.busy && !openingRadio,
+            onTap: player.busy || openingRadio
+                ? null
+                : () => Navigator.pop(ctx, _ArtistAction.radio),
+          ),
+      ],
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case _ArtistAction.share:
+        await share(lead.name);
+      case _ArtistAction.follow:
+        await changeFollow();
+      case _ArtistAction.radio:
+        await openArtistRadio();
+    }
+  }
+
+  Future<void> openArtistRadio() async {
+    if (openingRadio || player.busy || songs.isEmpty) return;
+    openingRadio = true;
+    final seed = songs.first;
+    try {
+      final related = await api.similarTracks(seed.id);
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true || player.busy) {
+        return;
+      }
+      final seen = {seed.id};
+      final mix = [
+        seed,
+        for (final song in [...related, ...songs])
+          if (seen.add(song.id)) song,
+      ];
+      if (mix.length == 1) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No similar songs available.')),
+        );
+        return;
+      }
+      player.playAlbum(0, mix, 0, title: '${lead.name} Radio');
+      _showQueue(context, player);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(apiError(error))));
+      }
+    } finally {
+      openingRadio = false;
     }
   }
 
@@ -693,25 +797,10 @@ class _ArtistDetailsState extends State<_ArtistDetails> {
               color: _musicAccent,
               size: 18,
             ),
-          PopupMenuButton<String>(
+          IconButton(
             tooltip: 'More options for $name',
-            color: _musicSurface,
             icon: const Icon(Icons.more_vert_rounded, color: _musicMuted),
-            onSelected: (value) {
-              if (value == 'share') {
-                share('$name — $by');
-              } else if (!player.busy) {
-                play();
-              }
-            },
-            itemBuilder: (_) => [
-              PopupMenuItem(
-                value: 'play',
-                enabled: !player.busy,
-                child: Text(live ? 'Pause' : 'Play'),
-              ),
-              const PopupMenuItem(value: 'share', child: Text('Share song')),
-            ],
+            onPressed: () => trackOptions(song, play),
           ),
         ],
       ),
@@ -763,10 +852,10 @@ class _ArtistDetailsState extends State<_ArtistDetails> {
           Padding(
             padding: const EdgeInsets.only(right: 10),
             child: IconButton(
-              tooltip: 'Share artist',
+              tooltip: 'Artist options',
               style: button,
-              icon: const Icon(Icons.share_outlined),
-              onPressed: () => share(lead.name),
+              icon: const Icon(Icons.more_vert_rounded),
+              onPressed: artistOptions,
             ),
           ),
         ],
