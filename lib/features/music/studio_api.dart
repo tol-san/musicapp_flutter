@@ -47,6 +47,8 @@ class Release {
       title = j['title'],
       cover = j['cover_url'],
       date = j['release_date'],
+      published = j['published_at'] != null,
+      scheduledAt = DateTime.tryParse(j['scheduled_at'] ?? '')?.toLocal(),
       artist = j['artist']?['name'],
       tracks = (j['tracks'] as List? ?? [])
           .cast<Json>()
@@ -55,6 +57,8 @@ class Release {
   final int id;
   final String title;
   final String? cover, date, artist;
+  final bool published;
+  final DateTime? scheduledAt;
   final List<Track> tracks;
 }
 

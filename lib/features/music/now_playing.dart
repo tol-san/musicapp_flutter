@@ -23,15 +23,6 @@ class _NowPlaying extends StatelessWidget {
   );
 }
 
-void _showQueue(BuildContext context, _Player player) {
-  Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      fullscreenDialog: true,
-      builder: (_) => Theme(data: _musicTheme, child: _Queue(player)),
-    ),
-  );
-}
-
 class _PlayerBackdrop extends StatelessWidget {
   const _PlayerBackdrop(this.art);
   final String art;
@@ -86,9 +77,7 @@ class _PlayerFront extends StatelessWidget {
   Widget build(BuildContext context) {
     final (art, title, artist) = player.track;
     final album = player.api == null ? null : player.tracks[player.index].album;
-    final source = player.albumId != null && player.albumId! < 0
-        ? _catalog[-player.albumId! - 1].title
-        : album?.title;
+    final source = player.collectionTitle ?? album?.title;
     return LayoutBuilder(
       builder: (context, box) {
         final compact = box.maxHeight < 650;
@@ -113,6 +102,8 @@ class _PlayerFront extends StatelessWidget {
                         Text(
                           source == null
                               ? 'Now playing'
+                              : player.albumId == 0
+                              ? 'Playing from history'
                               : player.albumId != null && player.albumId! < 0
                               ? 'Playing from playlist'
                               : 'Playing from album',
@@ -369,9 +360,7 @@ class _LikeButton extends StatelessWidget {
     tooltip: player.liked ? 'Unlike' : 'Like',
     onPressed: player.toggleLike,
     icon: Icon(
-      player.liked
-          ? Icons.favorite_rounded
-          : Icons.favorite_border_rounded,
+      player.liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
       color: player.liked ? const Color(0xffe8bbce) : Colors.white70,
       size: 30,
     ),

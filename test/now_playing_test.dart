@@ -4,6 +4,66 @@ import 'package:musicapp_flutter/features/music/home_page.dart';
 
 void main() {
   testWidgets(
+    'Queue expands, edits playback order and pauses on the sleep timer',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(375, 812));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      await t.pumpWidget(const MaterialApp(home: HomePage()));
+      Future<void> wait() async {
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 600));
+        await t.pump();
+      }
+
+      Future<void> tap(Finder f) async {
+        await t.tap(f);
+        await wait();
+      }
+
+      await tap(find.text('Monster').last);
+      await tap(find.byTooltip('Queue'));
+      final heading = find.text('Queue');
+      expect(t.getTopLeft(heading).dy, greaterThan(270));
+      final footer = t.getCenter(find.text('Timer'));
+      await t.drag(heading, const Offset(0, -350));
+      await wait();
+      expect(t.getTopLeft(heading).dy, lessThan(60));
+      expect(t.getCenter(find.text('Timer')), footer);
+      final handles = find.byType(ReorderableDragStartListener);
+      final first = t.getCenter(handles.first);
+      final gesture = await t.startGesture(first);
+      await t.pump(const Duration(milliseconds: 100));
+      for (var i = 0; i < 12; i++) {
+        await gesture.moveBy(const Offset(0, 9));
+        await t.pump(const Duration(milliseconds: 32));
+      }
+      await gesture.up();
+      await wait();
+      expect(
+        t.getTopLeft(find.text('Golden Hour').hitTestable()).dy,
+        lessThan(t.getTopLeft(find.text('Midnight City').hitTestable()).dy),
+      );
+      await tap(find.text('Edit'));
+      await tap(find.byTooltip('Remove Midnight City'));
+      await tap(find.text('Done'));
+      await tap(find.text('Mix'));
+      await tap(find.text('3 seconds'));
+      await tap(find.text('Shuffle'));
+      await tap(find.text('Shuffle'));
+      await tap(find.text('Repeat'));
+      await tap(find.text('Timer'));
+      await tap(find.text('5 minutes'));
+      await t.pump(const Duration(minutes: 5));
+      await t.pump();
+      expect(find.byTooltip('Play current song'), findsOneWidget);
+      await tap(find.byTooltip('Close queue'));
+      await tap(find.byTooltip('Next'));
+      expect(find.text('Golden Hour').hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'Scrolling pins playback controls and returns to the full cover',
     (t) async {
       await t.binding.setSurfaceSize(const Size(375, 812));
@@ -105,8 +165,8 @@ void main() {
       await tap(find.byTooltip('Next'));
       expect(find.text('Midnight City').hitTestable(), findsOneWidget);
       await tap(find.byTooltip('Queue'));
-      await tap(find.text('Golden Hour'));
-      await tap(find.byTooltip('Pause'));
+      await tap(find.text('Golden Hour').hitTestable());
+      await tap(find.byTooltip('Pause current song'));
       await tap(find.byTooltip('Close queue'));
       await tap(find.byTooltip('Back'));
       expect(find.byTooltip('Play'), findsOneWidget);

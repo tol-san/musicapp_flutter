@@ -1,7 +1,10 @@
+import 'dart:typed_data';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/dio_client.dart';
+import '../../../core/storage/cover_cache.dart';
 import 'user.dart';
 
 typedef AuthResult = ({String token, User user});
@@ -84,6 +87,36 @@ class AuthApi {
 
   Future<User> me() async =>
       User.fromJson((await _dio.get('/me')).data as Map<String, dynamic>);
+
+  Future<User> editProfile(String name, String bio) async => User.fromJson(
+    (await _dio.patch<Map<String, dynamic>>(
+      '/me',
+      data: {'display_name': name, 'bio': bio},
+    )).data!,
+  );
+  Future<String?> avatar(Uint8List? data) async {
+    if (data == null) {
+      await _dio.delete('/me/avatar');
+      return null;
+    }
+    final response = await _dio.put<Map<String, dynamic>>(
+      '/me/avatar',
+      data: data,
+      options: Options(contentType: 'application/octet-stream'),
+    );
+    final url = response.data!['avatar_url'] as String;
+    try {
+      await coverCache.putFile(
+        url,
+        data,
+        fileExtension: data.isNotEmpty && data.first == 0x89 ? 'png' : 'jpg',
+        maxAge: const Duration(days: 30),
+      );
+    } catch (_) {
+      // The upload succeeded. Fall back to loading the remote image.
+    }
+    return url;
+  }
 
   Future<void> logout() => _dio.post('/auth/logout');
 }

@@ -103,6 +103,7 @@ class Track {
   final DateTime? scheduledAt;
   final String? cover;
   final bool liked;
+  final int? plays;
   Track(Json data)
     : id = data['id'],
       title = data['title'],
@@ -130,6 +131,7 @@ class Track {
       releaseDate = data['release_date'],
       scheduledAt = DateTime.tryParse(data['scheduled_at'] ?? '')?.toLocal(),
       cover = data['cover_url'],
+      plays = data['plays'] as int?,
       liked = data['is_liked'] ?? false;
   bool get pending => status != 'ready' && status != 'failed';
 }
@@ -240,6 +242,18 @@ class MusicApi {
 
   Future<void> createArtist(String name, String username) =>
       api.post('/artists', data: {'name': name, 'username': username});
+
+  Future<List<Track>> artistTopTracks(int id) async {
+    final songs = <Track>[];
+    while (true) {
+      final rows = (await api.get<List>(
+        '/artists/$id/top-tracks',
+        queryParameters: {'limit': 100, 'offset': songs.length},
+      )).data!;
+      songs.addAll(rows.map((row) => Track(row as Json)));
+      if (rows.length < 100) return songs;
+    }
+  }
 
   Future<ArtistProfile?> artistProfile(int id) async {
     try {
@@ -402,6 +416,47 @@ class MusicApi {
       await _cache?.write('tracks', rows.data!, const Duration(minutes: 15));
     }
     return tracks;
+  }
+
+  Future<List<({int id, String name, bool public})>> personalPlaylists() async {
+    final rows = (await api.get<List>('/me/playlists')).data!;
+    return [
+      for (final row in rows)
+        (
+          id: row['id'] as int,
+          name: row['name'] as String,
+          public: row['is_public'] as bool,
+        ),
+    ];
+  }
+
+  Future<List<Track>> playlistSongs(int id) async {
+    final data = (await api.get<Json>('/playlists/$id')).data!;
+    return [for (final row in data['tracks']) Track(row)];
+  }
+
+  Future<List<Track>> recentSongs() async {
+    final rows = (await api.get<List>('/me/recently-played')).data!;
+    return [for (final row in rows) Track(row)];
+  }
+
+  Future<List<ArtistCredit>> followedArtists() async {
+    final artists = <ArtistCredit>[];
+    while (true) {
+      final rows = (await api.get<List>(
+        '/me/following',
+        queryParameters: {'limit': 100, 'offset': artists.length},
+      )).data!;
+      for (final a in rows) {
+        artists.add((
+          id: a['id'] as int,
+          name: a['name'] as String,
+          imageUrl: a['image_url'] as String?,
+          role: 'Artist',
+        ));
+      }
+      if (rows.length < 100) return artists;
+    }
   }
 
   Future<bool> isFollowing(int artistId) async {

@@ -240,9 +240,9 @@ void main() {
       await t.pump();
       expect(api.requested, [1, 2]);
       await tap(find.byTooltip('Queue'));
-      expect(t.getTopLeft(find.text('Queue · 49')).dy, lessThan(60));
-      expect(find.byType(BottomSheet), findsNothing);
-      await tap(find.text('Song 3'));
+      expect(t.getTopLeft(find.text('Queue')).dy, greaterThan(200));
+      expect(find.byType(BottomSheet), findsOneWidget);
+      await tap(find.text('Song 3').hitTestable());
       expect(api.requested, [1, 2, 4]);
       await tap(find.byTooltip('Close queue'));
       await tap(find.byTooltip('Back'));

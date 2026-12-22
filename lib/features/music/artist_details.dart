@@ -85,6 +85,11 @@ class _ArtistSectionState extends State<_ArtistSection> {
                   lead,
                   details,
                   _artistImageUrl(details, lead),
+                  initialFollowing: following,
+                  onFollow: (value) {
+                    if (mounted) setState(() => following = value);
+                  },
+                  fromPlayer: true,
                 );
               },
             ),
@@ -251,18 +256,473 @@ class _ArtistImage extends StatelessWidget {
   }
 }
 
-class _ArtistDetails extends StatelessWidget {
-  const _ArtistDetails(this.player, this.lead, this.info, this.photo);
+class _ArtistDetails extends StatefulWidget {
+  const _ArtistDetails(
+    this.player,
+    this.lead,
+    this.info,
+    this.photo, {
+    this.initialFollowing,
+    this.onFollow,
+    this.fromPlayer = false,
+  });
   final _Player player;
   final ArtistCredit lead;
   final ArtistProfile info;
   final String? photo;
+  final bool? initialFollowing;
+  final ValueChanged<bool>? onFollow;
+  final bool fromPlayer;
+  @override
+  State<_ArtistDetails> createState() => _ArtistDetailsState();
+}
+
+class _ArtistDetailsState extends State<_ArtistDetails> {
+  _Player get player => widget.player;
+  ArtistCredit get lead => widget.lead;
+  MusicApi get api => player.api!;
+  late bool? following = widget.initialFollowing;
+  bool saving = false, expanded = false, likedOnly = false;
+  bool failed = false;
+  late List<Track> songs = player.tracks
+      .where((song) => song.credits.any((credit) => credit.id == lead.id))
+      .toList();
+
+  @override
+  void initState() {
+    super.initState();
+    loadSongs();
+    if (following == null) changeFollow();
+  }
+
+  Future<void> loadSongs() async {
+    try {
+      final ranked = await api.artistTopTracks(lead.id);
+      if (mounted) {
+        setState(() {
+          songs = ranked;
+          failed = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => failed = true);
+    }
+  }
+
+  Future<void> changeFollow() async {
+    if (saving) return;
+    setState(() => saving = true);
+    try {
+      final old = following;
+      if (old == null) {
+        following = await api.isFollowing(lead.id);
+      } else {
+        await api.setFollowing(lead.id, !old);
+        following = !old;
+        widget.onFollow?.call(!old);
+      }
+    } catch (_) {
+      if (mounted && following != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not update follow status.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  Future<void> share(String text) async {
+    final box = context.findRenderObject() as RenderBox;
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          text: text,
+          sharePositionOrigin: box.localToGlobal(Offset.zero) & box.size,
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Unable to share right now.')),
+        );
+      }
+    }
+  }
+
+  Widget header(BuildContext context) {
+    final url = widget.photo;
+    final username = widget.info.username;
+    return LayoutBuilder(
+      builder: (_, constraints) => SizedBox(
+        height: (constraints.maxWidth * .76).clamp(260.0, 440.0),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xff765599), Color(0xff272038)],
+                ),
+              ),
+              child: Icon(
+                Icons.person_rounded,
+                size: 160,
+                color: Colors.white24,
+              ),
+            ),
+            if (url != null)
+              CachedNetworkImage(
+                imageUrl: url,
+                cacheManager: coverCache,
+                fit: BoxFit.cover,
+                alignment: const Alignment(0, -.32),
+                fadeInDuration: Duration.zero,
+                errorWidget: (_, _, _) => const SizedBox.shrink(),
+              ),
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: [0, .32, .53, 1],
+                  colors: [
+                    Colors.black45,
+                    Colors.transparent,
+                    Colors.transparent,
+                    Color(0xf5101014),
+                  ],
+                ),
+              ),
+            ),
+            Positioned(
+              left: 18,
+              right: 18,
+              bottom: 14,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    lead.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 40,
+                      fontWeight: FontWeight.w800,
+                      height: 1.12,
+                      letterSpacing: -1.2,
+                      color: _white,
+                    ),
+                  ),
+                  if (username != null && username.isNotEmpty) ...[
+                    const SizedBox(height: 5),
+                    Text(
+                      '@$username',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13,
+                        fontWeight: _bold,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget catalog(BuildContext context) => ListenableBuilder(
+    listenable: player,
+    builder: (context, _) {
+      final known = {
+        for (final (i, t) in player.tracks.indexed)
+          t.id: player.favorites.contains(i),
+      };
+      bool liked(Track t) => known[t.id] ?? t.liked;
+      final favorites = songs.where(liked).toList();
+      final filter = likedOnly && favorites.isNotEmpty;
+      final list = filter ? favorites : songs;
+      final title = filter ? 'Liked songs · ${lead.name}' : lead.name;
+      final active = player.albumId == 0 && player.collectionTitle == title;
+      final playing = active && player.playing;
+      final disabled = list.isEmpty || player.busy;
+      void play(int index) {
+        if (player.tracks.isNotEmpty &&
+            player.tracks[player.index].id == list[index].id &&
+            (active || player.playing)) {
+          player.togglePlaying();
+        } else {
+          player.playAlbum(0, list, index, title: title);
+        }
+      }
+
+      final count = widget.info.monthlyListeners;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (count != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 8, 18, 2),
+              child: Row(
+                children: [
+                  Text(
+                    _listenerCount(count),
+                    style: const TextStyle(color: _musicMuted, fontSize: 15),
+                  ),
+                  Flexible(
+                    child: Text(
+                      count == 1 ? ' monthly listener' : ' monthly listeners',
+                      style: const TextStyle(color: _musicMuted, fontSize: 15),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 6, 18, 10),
+            child: Row(
+              children: [
+                OutlinedButton(
+                  onPressed: saving ? null : changeFollow,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: _white,
+                    side: const BorderSide(color: Colors.white54),
+                  ),
+                  child: Text(
+                    following == true
+                        ? 'Following'
+                        : following == null && !saving
+                        ? 'Retry'
+                        : 'Follow',
+                  ),
+                ),
+                const Spacer(),
+                IconButton(
+                  tooltip: 'Shuffle',
+                  onPressed: disabled || list.length < 2
+                      ? null
+                      : () {
+                          if (active) {
+                            player.toggleShuffle();
+                          } else {
+                            player.playAlbum(
+                              0,
+                              list,
+                              0,
+                              title: title,
+                              shuffled: true,
+                            );
+                          }
+                        },
+                  icon: Icon(
+                    Icons.shuffle_rounded,
+                    color: active && player.shuffle ? _musicAccent : null,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton.filled(
+                  tooltip: playing ? 'Pause' : 'Play',
+                  style: IconButton.styleFrom(
+                    backgroundColor: _musicAccent,
+                    foregroundColor: _musicBackground,
+                    fixedSize: const Size.square(54),
+                  ),
+                  onPressed: disabled
+                      ? null
+                      : () {
+                          if (active) {
+                            player.togglePlaying();
+                          } else {
+                            player.playAlbum(0, list, 0, title: title);
+                          }
+                        },
+                  icon: Icon(
+                    playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                    size: 32,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (favorites.isNotEmpty)
+            ListTile(
+              contentPadding: _inset,
+              leading: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  _Art(
+                    widget.photo ?? _entry(favorites.first).$1,
+                    48,
+                    round: true,
+                  ),
+                  const Positioned(
+                    bottom: -2,
+                    right: -2,
+                    child: CircleAvatar(
+                      radius: 11,
+                      backgroundColor: _musicBackground,
+                      child: Icon(
+                        Icons.favorite_rounded,
+                        color: _musicAccent,
+                        size: 16,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              title: const Text(
+                'Liked songs',
+                style: TextStyle(fontSize: 15, fontWeight: _bold),
+              ),
+              subtitle: Text(
+                '${favorites.length} ${favorites.length == 1 ? "song" : "songs"} · ${lead.name}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, color: _musicMuted),
+              ),
+              trailing: Icon(
+                filter
+                    ? Icons.expand_less_rounded
+                    : Icons.chevron_right_rounded,
+              ),
+              onTap: () => setState(() {
+                likedOnly = !filter;
+                expanded = false;
+              }),
+            ),
+          if (list.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 14, 10, 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      filter
+                          ? 'Liked songs'
+                          : failed
+                          ? 'Songs'
+                          : 'Popular',
+                      style: _sectionTitle,
+                    ),
+                  ),
+                  if (list.length > 5)
+                    TextButton(
+                      onPressed: () => setState(() => expanded = !expanded),
+                      child: Text(
+                        expanded ? 'Show less' : 'Show all',
+                        style: const TextStyle(
+                          color: _musicMuted,
+                          fontWeight: _bold,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            for (final (i, song)
+                in list.take(expanded ? list.length : 5).indexed)
+              songRow(song, i, liked(song), () => play(i)),
+          ] else if (failed)
+            Center(
+              child: TextButton(
+                onPressed: loadSongs,
+                child: const Text('Retry songs'),
+              ),
+            ),
+        ],
+      );
+    },
+  );
+
+  Widget songRow(Track song, int i, bool liked, VoidCallback play) {
+    final (art, name, by) = _entry(song);
+    final current =
+        player.tracks.isNotEmpty && player.tracks[player.index].id == song.id;
+    final live = current && player.playing;
+    return ListTile(
+      contentPadding: const EdgeInsets.only(left: 18, right: 4),
+      horizontalTitleGap: 12,
+      leading: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 30,
+            child: live
+                ? const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Icon(
+                      Icons.graphic_eq_rounded,
+                      size: 18,
+                      color: _musicAccent,
+                    ),
+                  )
+                : Text('${i + 1}', style: const TextStyle(fontSize: 13)),
+          ),
+          _Art(art, 48),
+        ],
+      ),
+      title: Text(
+        name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w500,
+          color: current ? _musicAccent : _white,
+        ),
+      ),
+      subtitle: Text(
+        song.plays == null ? by : _listenerCount(song.plays!),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(color: _musicMuted, fontSize: 12),
+      ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (liked)
+            const Icon(
+              Icons.check_circle_rounded,
+              color: _musicAccent,
+              size: 18,
+            ),
+          PopupMenuButton<String>(
+            tooltip: 'More options for $name',
+            color: _musicSurface,
+            icon: const Icon(Icons.more_vert_rounded, color: _musicMuted),
+            onSelected: (value) {
+              if (value == 'share') {
+                share('$name — $by');
+              } else if (!player.busy) {
+                play();
+              }
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: 'play',
+                enabled: !player.busy,
+                child: Text(live ? 'Pause' : 'Play'),
+              ),
+              const PopupMenuItem(value: 'share', child: Text('Share song')),
+            ],
+          ),
+        ],
+      ),
+      onTap: player.busy ? null : play,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final count = info.monthlyListeners;
+    final info = widget.info;
     final facts = <(IconData, String)>[
-      if (info.username?.isNotEmpty == true)
-        (Icons.alternate_email_rounded, info.username!),
       if (info.firstReleaseYear case final year?)
         (Icons.calendar_month_outlined, 'First release in $year'),
       if (info.trackCount case final n?)
@@ -276,92 +736,103 @@ class _ArtistDetails extends StatelessWidget {
           '${_listenerCount(n)} published ${n == 1 ? "album" : "albums"}',
         ),
     ];
+    final button = IconButton.styleFrom(
+      backgroundColor: Colors.black45,
+      foregroundColor: _white,
+    );
     return Scaffold(
+      extendBodyBehindAppBar: true,
       appBar: AppBar(
-        backgroundColor: _musicSurface,
+        backgroundColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
-        centerTitle: true,
-        title: Text(
-          lead.name,
-          style: const TextStyle(fontSize: 17, fontWeight: _bold),
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        systemOverlayStyle: SystemUiOverlayStyle.light,
+        leading: Padding(
+          padding: const EdgeInsets.only(left: 10),
+          child: Center(
+            child: IconButton(
+              style: button,
+              tooltip: 'Back',
+              onPressed: () => Navigator.pop(context),
+              icon: const Icon(Icons.arrow_back_rounded),
+            ),
+          ),
         ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 10),
+            child: IconButton(
+              tooltip: 'Share artist',
+              style: button,
+              icon: const Icon(Icons.share_outlined),
+              onPressed: () => share(lead.name),
+            ),
+          ),
+        ],
       ),
       bottomNavigationBar: _PlayerBar(
         player,
         compact: true,
-        onOpenPlayer: () => Navigator.pop(context),
+        onOpenPlayer: widget.fromPlayer ? () => Navigator.pop(context) : null,
       ),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 620),
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
+            padding: EdgeInsets.zero,
             children: [
+              header(context),
+              catalog(context),
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: _ArtistImage(photo, lead.name),
-              ),
-              if (count != null) ...[
-                const SizedBox(height: 20),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      _listenerCount(count),
-                      style: const TextStyle(
-                        fontSize: 40,
-                        fontWeight: _bold,
-                        letterSpacing: -1,
-                        height: 1.15,
+                padding: const EdgeInsets.fromLTRB(18, 0, 18, 32),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (info.bio.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 24),
+                        child: Text(
+                          info.bio,
+                          style: const TextStyle(fontSize: 16, height: 1.6),
+                        ),
                       ),
-                    ),
-                  ),
-                ),
-                Text(
-                  count == 1 ? 'monthly listener' : 'monthly listeners',
-                  style: const TextStyle(fontSize: 14, color: _musicMuted),
-                ),
-              ],
-              if (info.bio.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 24),
-                  child: Text(
-                    info.bio,
-                    style: const TextStyle(fontSize: 16, height: 1.6),
-                  ),
-                ),
-              if (facts.isNotEmpty)
-                Container(
-                  margin: const EdgeInsets.only(top: 24),
-                  padding: const EdgeInsets.all(18),
-                  decoration: BoxDecoration(
-                    color: _musicSurface,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('Artist details', style: _sectionTitle),
-                      for (final (icon, label) in facts)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 16),
-                          child: Row(
-                            children: [
-                              Icon(icon, color: _musicAccent, size: 20),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  label,
-                                  style: const TextStyle(color: Colors.white70),
+                    if (facts.isNotEmpty)
+                      Container(
+                        margin: const EdgeInsets.only(top: 24),
+                        padding: const EdgeInsets.all(18),
+                        decoration: BoxDecoration(
+                          color: _musicSurface,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Artist details', style: _sectionTitle),
+                            for (final (icon, label) in facts)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 16),
+                                child: Row(
+                                  children: [
+                                    Icon(icon, color: _musicAccent, size: 20),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Text(
+                                        label,
+                                        style: const TextStyle(
+                                          color: Colors.white70,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ],
-                          ),
+                          ],
                         ),
-                    ],
-                  ),
+                      ),
+                  ],
                 ),
+              ),
             ],
           ),
         ),

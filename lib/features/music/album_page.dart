@@ -1,8 +1,16 @@
 part of 'home_page.dart';
 
 class _AlbumPage extends StatefulWidget {
-  const _AlbumPage(this.player, this.session, {this.album, this.item})
-    : assert((album == null) != (item == null));
+  const _AlbumPage(
+    this.player,
+    this.session, {
+    this.album,
+    this.item,
+    this.personalId,
+    this.personalSongs,
+  }) : assert((album == null) != (item == null));
+  final int? personalId;
+  final List<Track>? personalSongs;
   final Release? album;
   final _Result? item;
   final _SearchSession session;
@@ -15,8 +23,9 @@ class _AlbumPageState extends State<_AlbumPage> {
   Release get album => widget.album!;
   String get title => widget.item?.title ?? album.title;
   bool get playlist => widget.item?.kind == 'Playlist';
-  int get collectionId =>
-      widget.album?.id ?? -1 - _catalog.indexOf(widget.item!);
+  int get collectionId => widget.personalId != null
+      ? -_catalog.length - 1 - widget.personalId!
+      : widget.album?.id ?? -1 - _catalog.indexOf(widget.item!);
   bool get saved => widget.item == null
       ? widget.session.savedAlbums.contains(album.id)
       : widget.session.saved.contains(widget.item);
@@ -38,14 +47,17 @@ class _AlbumPageState extends State<_AlbumPage> {
     super.initState();
     if (widget.item case final item?) {
       cover = AssetImage('assets/images/home/${item.art}.jpg');
-      songs = playlist
-          ? _mixTracks(item, player.tracks)
-          : player.tracks
-                .where(
-                  (t) =>
-                      t.album?.title.toLowerCase() == item.title.toLowerCase(),
-                )
-                .toList();
+      songs =
+          widget.personalSongs ??
+          (playlist
+              ? _mixTracks(item, player.tracks)
+              : player.tracks
+                    .where(
+                      (t) =>
+                          t.album?.title.toLowerCase() ==
+                          item.title.toLowerCase(),
+                    )
+                    .toList());
       loading = false;
       tint = const [
         Color(0xff48352e),
@@ -146,7 +158,7 @@ class _AlbumPageState extends State<_AlbumPage> {
     if (active && player.tracks[player.index].id == songs[i].id) {
       player.togglePlaying();
     } else {
-      player.playAlbum(collectionId, songs, i);
+      player.playAlbum(collectionId, songs, i, title: title);
     }
   }
 
@@ -156,17 +168,18 @@ class _AlbumPageState extends State<_AlbumPage> {
       padding: const EdgeInsets.fromLTRB(10, 4, 16, 8),
       child: Row(
         children: [
-          IconButton(
-            tooltip: saved ? 'Unsave $title' : 'Save $title',
-            icon: Icon(
-              saved
-                  ? Icons.check_circle_rounded
-                  : Icons.add_circle_outline_rounded,
-              color: saved ? _musicAccent : _white,
-              size: 28,
+          if (widget.personalId == null)
+            IconButton(
+              tooltip: saved ? 'Unsave $title' : 'Save $title',
+              icon: Icon(
+                saved
+                    ? Icons.check_circle_rounded
+                    : Icons.add_circle_outline_rounded,
+                color: saved ? _musicAccent : _white,
+                size: 28,
+              ),
+              onPressed: toggleSave,
             ),
-            onPressed: toggleSave,
-          ),
           Builder(
             builder: (ctx) => IconButton(
               tooltip: playlist ? 'Share playlist' : 'Share album',
@@ -186,7 +199,13 @@ class _AlbumPageState extends State<_AlbumPage> {
                     if (active) {
                       player.toggleShuffle();
                     } else {
-                      player.playAlbum(collectionId, songs, 0, shuffled: true);
+                      player.playAlbum(
+                        collectionId,
+                        songs,
+                        0,
+                        title: title,
+                        shuffled: true,
+                      );
                     }
                   },
             icon: const Icon(Icons.shuffle_rounded, size: 21),

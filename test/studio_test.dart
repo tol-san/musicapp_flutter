@@ -103,8 +103,16 @@ void main() {
     },
   );
 
-  for (final state in ['empty', 'processing', 'private', 'mixed']) {
+  for (final state in [
+    'empty',
+    'processing',
+    'private',
+    'mixed',
+    'singles',
+    'scheduled singles',
+  ]) {
     final mixed = state == 'mixed';
+    final singles = state.endsWith('singles');
     testWidgets('album release controls: $state', (tester) async {
       final dio = Dio();
       final tracks = [
@@ -113,7 +121,7 @@ void main() {
             'id': id,
             'title': 'Song $id',
             'status': 'ready',
-            'visibility': mixed && id == 1 ? 'public' : 'private',
+            'visibility': singles || (mixed && id == 1) ? 'public' : 'private',
             if (mixed && id == 2)
               'scheduled_at': DateTime.now()
                   .toUtc()
@@ -123,13 +131,23 @@ void main() {
       ];
       if (state == 'empty') tracks.clear();
       if (state == 'processing') tracks.first['status'] = 'processing';
-      final album = {'id': 7, 'title': 'Daybreak'};
+      final album = {
+        'id': 7,
+        'title': 'Daybreak',
+        if (state == 'scheduled singles')
+          'scheduled_at': DateTime.now()
+              .add(const Duration(days: 1))
+              .toUtc()
+              .toIso8601String(),
+      };
       final releases = <Object?>[];
       dio.interceptors.add(
         InterceptorsWrapper(
           onRequest: (r, h) {
             if (r.path == '/albums/7/publish') {
               releases.add(r.data);
+              album.remove('scheduled_at');
+              album['published_at'] = DateTime.now().toUtc().toIso8601String();
               for (final t in tracks) {
                 t['visibility'] = 'public';
                 t.remove('scheduled_at');
@@ -166,7 +184,15 @@ void main() {
       await tap('Releases');
       await tap('Daybreak');
       expect(find.byTooltip('Refresh'), findsNothing);
-      final action = mixed ? 'Release remaining tracks' : 'Release album';
+      const action = 'Release album';
+      if (state == 'scheduled singles') {
+        expect(find.textContaining('Scheduled ·'), findsOneWidget);
+      } else {
+        expect(find.text('Draft'), findsOneWidget);
+      }
+      if (state == 'singles') {
+        expect(find.text('Schedule release'), findsOneWidget);
+      }
       expect(find.text(action).hitTestable(), findsOneWidget);
       if (state == 'empty' || state == 'processing') {
         expect(
@@ -222,7 +248,11 @@ void main() {
       await tap('Release now');
       expect(releases, [
         {
-          'track_ids': mixed ? [2] : [1, 2],
+          'track_ids': singles
+              ? <int>[]
+              : mixed
+              ? [2]
+              : [1, 2],
         },
       ]);
       expect(find.byIcon(Icons.check_circle), findsOneWidget);

@@ -2,12 +2,11 @@ part of 'studio_page.dart';
 
 // Refresh processing tracks promptly, but sleep until the earliest scheduled
 // release when nothing is being transcoded.
-Duration? _nextCheck(Iterable<Track> tracks) {
+Duration? _nextCheck(Iterable<Track> tracks, [DateTime? albumTime]) {
   Duration? delay;
   final now = DateTime.now();
-  for (final track in tracks) {
-    if (track.pending) return const Duration(seconds: 6);
-    final at = track.scheduledAt;
+  if (tracks.any((t) => t.pending)) return const Duration(seconds: 6);
+  for (final at in [albumTime, ...tracks.map((t) => t.scheduledAt)]) {
     if (at == null) continue;
     final wait = at.difference(now);
     if (wait.isNegative) return const Duration(seconds: 6);
@@ -484,8 +483,9 @@ Widget _album(MusicApi api, int id) => _Feed<Release>(
       id,
       refresh,
       album: true,
+      at: a.scheduledAt,
       pending: scheduled > 0,
-      ready: ready,
+      ready: a.tracks.isNotEmpty && ready,
     );
     return [
       _hero(
@@ -496,24 +496,23 @@ Widget _album(MusicApi api, int id) => _Feed<Release>(
       ),
       _gap,
       const Text('Release status', style: _subhead),
-      if (a.tracks.isNotEmpty && private.isEmpty)
+      if (a.published)
         const ListTile(
           contentPadding: EdgeInsets.zero,
           leading: Icon(Icons.check_circle, color: Color(0xff207443)),
           title: Text('Published'),
         )
-      else ...[
+      else
+        Text(
+          a.scheduledAt == null
+              ? 'Draft'
+              : 'Scheduled · ${_stamp(a.scheduledAt!)}',
+          style: _subhead,
+        ),
+      if (!a.published || private.isNotEmpty || a.scheduledAt != null) ...[
         if (a.tracks.isEmpty)
           const Text('Add a track to release this album.', style: _hint)
         else ...[
-          Text(
-            scheduled > 0
-                ? 'Scheduled · $scheduled of ${private.length} private tracks'
-                : published == 0
-                ? 'Private'
-                : 'Partially published',
-            style: _subhead,
-          ),
           Text(
             '$published of ${a.tracks.length} tracks published',
             style: _hint,
@@ -525,16 +524,18 @@ Widget _album(MusicApi api, int id) => _Feed<Release>(
             style: _hint,
           ),
         _Action(
-          published == 0 ? 'Release album' : 'Release remaining tracks',
+          a.published ? 'Release remaining tracks' : 'Release album',
           Icons.public,
           () async {
             final count = private.length;
             if (!await _confirm(
               ctx,
               'Release album now?',
-              'Listeners will immediately be able to hear ${count == 1 ? "1 private track" : "$count private tracks"} on “${a.title}”.'
-                  '${scheduled > 0 ? " This clears their release schedules." : ""}'
-                  '${published > 0 ? " Published tracks stay unchanged." : ""}',
+              count == 0
+                  ? '“${a.title}” will be visible to listeners immediately. Published singles stay public.'
+                  : 'Listeners will immediately be able to hear ${count == 1 ? "1 private track" : "$count private tracks"} on “${a.title}”.'
+                        '${scheduled > 0 ? " This clears their release schedules." : ""}'
+                        '${published > 0 ? " Published tracks stay unchanged." : ""}',
               'Release now',
             )) {
               return;
@@ -542,17 +543,17 @@ Widget _album(MusicApi api, int id) => _Feed<Release>(
             await api.publishAlbum(id, [for (final t in private) t.id]);
             if (ctx.mounted) refresh();
           },
-          enabled: private.isNotEmpty && ready,
+          enabled: a.tracks.isNotEmpty && ready,
           primary: true,
         ),
-        if (private.isNotEmpty && scheduled > 0)
+        if (a.scheduledAt != null || scheduled > 0)
           ExpansionTile(
             tilePadding: EdgeInsets.zero,
             title: const Text('Manage schedule'),
             expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
             children: scheduleActions,
           )
-        else if (private.isNotEmpty)
+        else
           ...scheduleActions,
       ],
       _gap,
@@ -695,7 +696,7 @@ Widget _album(MusicApi api, int id) => _Feed<Release>(
     ];
   },
   showRefresh: false,
-  poll: (a) => _nextCheck(a.tracks),
+  poll: (a) => _nextCheck(a.tracks, a.scheduledAt),
 );
 
 List<Widget> _schedule(
@@ -742,7 +743,7 @@ List<Widget> _schedule(
         if (await _confirm(
           ctx,
           'Schedule release?',
-          '${_stamp(local)} · local time (${local.timeZoneName})\n\n${album ? "This replaces schedules for all current private tracks. Published singles stay public." : "This track will go public automatically."}',
+          '${_stamp(local)} · local time (${local.timeZoneName})\n\n${album ? "The album will go live at this time. This replaces schedules for all current private tracks. Published singles stay public." : "This track will go public automatically."}',
           'Schedule',
         )) {
           await api.schedule(id, local, album: album);
@@ -800,6 +801,8 @@ class _ReleaseDateField extends StatelessWidget {
         decoration: InputDecoration(
           enabled: enabled,
           labelText: 'Release date',
+          helperText: 'For display only. Schedule publication separately.',
+          helperMaxLines: 2,
           prefixIcon: const Icon(Icons.calendar_today_outlined),
           suffixIcon: value.isEmpty
               ? null
@@ -813,6 +816,79 @@ class _ReleaseDateField extends StatelessWidget {
       ),
     );
   }
+}
+
+Future<int?> _chooseTrackAlbum(
+  BuildContext context,
+  List<Release> albums,
+  int? current,
+) {
+  FocusScope.of(context).unfocus();
+  // Zero means Single. Dismissing the sheet returns null and keeps the selection.
+  return showModalBottomSheet<int>(
+    context: context,
+    useSafeArea: true,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (sheet) => SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(sheet).height * .65,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 8, 8),
+              child: Row(
+                children: [
+                  const Expanded(child: Text('Choose album', style: _subhead)),
+                  IconButton(
+                    tooltip: 'Close',
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(sheet),
+                  ),
+                ],
+              ),
+            ),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                itemCount: albums.length + 1,
+                itemBuilder: (_, index) {
+                  final item = index == 0 ? null : albums[index - 1];
+                  final selected = current == item?.id;
+                  return ListTile(
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    selected: selected,
+                    selectedTileColor: Theme.of(sheet).colorScheme.onSurface
+                        .withValues(alpha: .06),
+                    leading: Icon(
+                      item == null
+                          ? Icons.music_note_outlined
+                          : Icons.album_outlined,
+                    ),
+                    title: Text(
+                      item?.title ?? 'Single',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: item == null ? const Text('No album') : null,
+                    trailing: selected ? const Icon(Icons.check_circle) : null,
+                    onTap: () => Navigator.pop(sheet, item?.id ?? 0),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 Future<void> _edit(
@@ -837,21 +913,50 @@ Future<void> _edit(
             if (key == 'Track number' && albums != null)
               Padding(
                 padding: const EdgeInsets.only(top: 14),
-                child: DropdownButtonFormField<int>(
-                  initialValue: album ?? 0,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Album'),
-                  items: [
-                    const DropdownMenuItem(value: 0, child: Text('Single')),
-                    for (final a in albums)
-                      DropdownMenuItem(
-                        value: a.id,
-                        child: Text(a.title, overflow: TextOverflow.ellipsis),
+                child: Semantics(
+                  button: true,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: busy
+                        ? null
+                        : () async {
+                            final id = await _chooseTrackAlbum(
+                              ctx,
+                              albums,
+                              album,
+                            );
+                            if (id == null || !ctx.mounted) return;
+                            update(() {
+                              album = id == 0 ? null : id;
+                              error = null;
+                            });
+                          },
+                    child: InputDecorator(
+                      decoration: InputDecoration(
+                        enabled: !busy,
+                        labelText: 'Album',
+                        prefixIcon: Icon(
+                          album == null
+                              ? Icons.music_note_outlined
+                              : Icons.album_outlined,
+                        ),
+                        suffixIcon: const Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                        ),
                       ),
-                  ],
-                  onChanged: busy
-                      ? null
-                      : (id) => update(() => album = id == 0 ? null : id),
+                      child: Text(
+                        album == null
+                            ? 'Single'
+                            : albums
+                                      .where((a) => a.id == album)
+                                      .firstOrNull
+                                      ?.title ??
+                                  'Unavailable album',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
                 ),
               ),
             if (key == 'Release date')
@@ -878,13 +983,23 @@ Future<void> _edit(
                       ? TextInputType.number
                       : TextInputType.text,
                   maxLines: key == 'Bio' || key == 'Description' ? 4 : 1,
-                  decoration: InputDecoration(labelText: key),
+                  textAlignVertical: key == 'Description'
+                      ? TextAlignVertical.top
+                      : null,
+                  decoration: InputDecoration(
+                    labelText: key,
+                    alignLabelWithHint: key == 'Description',
+                    floatingLabelBehavior: key == 'Description'
+                        ? FloatingLabelBehavior.always
+                        : null,
+                    hintText: key == 'Description'
+                        ? 'Add a description (optional)'
+                        : null,
+                  ),
                   onChanged: (v) => values[key] = v.trim(),
                 ),
               ),
           ],
-          if (values.containsKey('Release date'))
-            const _Notice('This date does not schedule publication.'),
           if (album != original)
             const _Notice('Changing albums clears the track’s schedule.'),
           if (error != null) _Notice(error!, isError: true),

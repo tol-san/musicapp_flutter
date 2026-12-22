@@ -141,21 +141,54 @@ class _Player extends ChangeNotifier {
   Prefetch? _prefetch;
   DateTime? _sourceExpiry;
   Timer? _stallTimer;
-  int? _shuffleIndex;
+  Timer? sleepTimer;
+  DateTime? sleepUntil;
+  void setSleepTimer(int? minutes) {
+    sleepTimer?.cancel();
+    sleepTimer = null;
+    sleepUntil = null;
+    if (minutes != null) {
+      final duration = Duration(minutes: minutes);
+      sleepUntil = DateTime.now().add(duration);
+      sleepTimer = Timer(duration, () {
+        sleepUntil = null;
+        sleepTimer = null;
+        if (playing) togglePlaying();
+        notifyListeners();
+      });
+    }
+    notifyListeners();
+  }
 
   int? albumId;
+  String? collectionTitle;
   List<int>? _albumOrder;
-  int get orderLength => _albumOrder?.length ?? queue.length;
-  int atPosition(int position) => _albumOrder?[position] ?? position;
-  int get position => _albumOrder?.indexOf(_cursor) ?? _cursor;
+  List<int>? _shuffled;
+  List<int>? get _order => _shuffled ?? _albumOrder;
+  int get orderLength => _order?.length ?? queue.length;
+  int atPosition(int position) => _order?[position] ?? position;
+  int get position => _order?.indexOf(_cursor) ?? _cursor;
   int get _previous => atPosition((position - 1) % orderLength);
-  int get _upNext {
-    if (!shuffle || orderLength < 2) {
-      return atPosition((position + 1) % orderLength);
-    }
-    return _shuffleIndex ??= atPosition(
-      (position + 1 + math.Random().nextInt(orderLength - 1)) % orderLength,
+  int get _upNext => atPosition((position + 1) % orderLength);
+  List<int> get queueFromCurrent {
+    final start = position;
+    return List.generate(
+      orderLength,
+      (i) => atPosition((start + i) % orderLength),
     );
+  }
+
+  // Keep the catalog untouched. A manual edit makes the visible order explicit.
+  void editQueue(int from, int? to) {
+    if (busy || from <= 0 || from >= orderLength) return;
+    final order = queueFromCurrent;
+    final song = order.removeAt(from);
+    if (to != null) order.insert(to, song);
+    _albumOrder = order;
+    shuffle = false;
+    _shuffled = null;
+    _updatePrefetch();
+    notifyListeners();
   }
 
   void playAlbum(
@@ -163,6 +196,7 @@ class _Player extends ChangeNotifier {
     List<Track> songs,
     int start, {
     bool shuffled = false,
+    String? title,
   }) {
     final indices = {for (final (i, t) in tracks.indexed) t.id: i};
     _albumOrder = [
@@ -176,17 +210,20 @@ class _Player extends ChangeNotifier {
         }),
     ];
     albumId = id;
+    collectionTitle = title;
     shuffle = shuffled;
+    _shuffled = shuffled ? (List<int>.of(_albumOrder!)..shuffle()) : null;
     repeat = false;
-    select(atPosition(shuffled ? math.Random().nextInt(songs.length) : start));
+    select(atPosition(shuffled ? 0 : start));
   }
 
   void leaveAlbum() {
-    if (_albumOrder == null) return;
+    if (_order == null) return;
     _albumOrder = null;
     albumId = null;
+    collectionTitle = null;
     shuffle = false;
-    _shuffleIndex = null;
+    _shuffled = null;
   }
 
   void _pruneStandby(Set<int> keep) {
@@ -299,8 +336,15 @@ class _Player extends ChangeNotifier {
       : math.max(1, tracks[index].seconds ?? 1);
   bool get liked => favorites.contains(index);
   void toggleShuffle() {
+    if (orderLength < 2 || busy) return;
     shuffle = !shuffle;
-    _shuffleIndex = null;
+    if (shuffle) {
+      final upcoming = queueFromCurrent..removeAt(0);
+      upcoming.shuffle();
+      _shuffled = [index, ...upcoming];
+    } else {
+      _shuffled = null;
+    }
     _updatePrefetch();
     notifyListeners();
   }
@@ -435,7 +479,7 @@ class _Player extends ChangeNotifier {
         if (!_externalPlayer && playing && !busy && !repeat && _tail == null) {
           final end = engine.duration;
           if (end != null &&
-              end > const Duration(seconds: 1) &&
+              end.inMilliseconds > math.max(1000, _fadeMs * 2) &&
               position < end &&
               (end - position).inMilliseconds <= _fadeMs) {
             final target = _upNext;
@@ -519,7 +563,11 @@ class _Player extends ChangeNotifier {
     }
   }
 
-  static const _fadeMs = 320;
+  int _fadeMs = 320;
+  void setFade(int ms) {
+    _fadeMs = ms;
+    notifyListeners();
+  }
 
   // Never leave a previous fade running after another skip or a pause.
   AudioPlayer? _tail;
@@ -547,9 +595,10 @@ class _Player extends ChangeNotifier {
     try {
       if (fade) {
         // Equal-power envelopes avoid a dip in loudness at the midpoint.
+        final fadeDuration = math.max(1, _fadeMs);
         final elapsed = Stopwatch()..start();
         while (current()) {
-          final t = math.min(1.0, elapsed.elapsedMilliseconds / _fadeMs);
+          final t = math.min(1.0, elapsed.elapsedMilliseconds / fadeDuration);
           await Future.wait([
             old.setVolume(math.cos(t * math.pi / 2)),
             incoming.setVolume(math.sin(t * math.pi / 2)),
@@ -592,7 +641,6 @@ class _Player extends ChangeNotifier {
     final previousExpiry = _sourceExpiry;
     _sourceExpiry = null;
     _stopPrefetch();
-    _shuffleIndex = null;
     final ticket = ++generation;
     bool current() => !disposed && ticket == generation;
     final target = value % queue.length;
@@ -671,6 +719,7 @@ class _Player extends ChangeNotifier {
       if (!current()) return;
       final switching = incoming != old;
       final fade =
+          _fadeMs > 0 &&
           switching &&
           old.playing &&
           old.processingState == ProcessingState.ready &&
@@ -730,6 +779,9 @@ class _Player extends ChangeNotifier {
   void next() => select(_upNext);
 
   void stopPlayback() {
+    sleepTimer?.cancel();
+    sleepTimer = null;
+    sleepUntil = null;
     musicService?._detach(this);
     generation++;
     listened.stop();
@@ -976,90 +1028,6 @@ class _Library extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _Queue extends StatefulWidget {
-  const _Queue(this.player);
-  final _Player player;
-  @override
-  State<_Queue> createState() => _QueueState();
-}
-
-class _QueueState extends State<_Queue> {
-  late final scroll = ScrollController(
-    initialScrollOffset: math.max(0, widget.player.position - 2) * 72.0,
-  );
-  @override
-  void dispose() {
-    scroll.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final player = widget.player;
-    return Scaffold(
-      backgroundColor: _musicBackground,
-      appBar: AppBar(
-        backgroundColor: _musicBackground,
-        centerTitle: true,
-        leading: IconButton(
-          tooltip: 'Close queue',
-          icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 32),
-          onPressed: () => Navigator.pop(context),
-        ),
-        title: Text(
-          'Queue · ${player.orderLength}',
-          style: const TextStyle(
-            fontFamily: 'Poppins',
-            fontSize: 19,
-            fontWeight: _bold,
-            color: _white,
-          ),
-        ),
-      ),
-      body: SafeArea(
-        top: false,
-        child: ListenableBuilder(
-          listenable: player,
-          builder: (context, _) => ListView.builder(
-            controller: scroll,
-            itemExtent: 72,
-            itemCount: player.orderLength,
-            itemBuilder: (context, position) {
-              final i = player.atPosition(position);
-              final (art, title, artist) = player.queue[i];
-              final current = i == player.index;
-              return ListTile(
-                leading: _Art(art, 46),
-                selected: current,
-                selectedColor: _musicAccent,
-                selectedTileColor: _musicSurface,
-                title: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontFamily: 'Poppins',
-                    fontSize: 15,
-                    fontWeight: _bold,
-                  ),
-                ),
-                subtitle: Text(
-                  artist,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontFamily: 'Poppins', fontSize: 13),
-                ),
-                trailing: current ? _SongControl(player, i) : null,
-                onTap: () => player.playOrPause(i),
-              );
-            },
-          ),
-        ),
-      ),
     );
   }
 }

@@ -2,9 +2,13 @@ import 'dart:ui' show ImageFilter, TileMode;
 import 'dart:async';
 import 'dart:io' show Directory, File;
 import 'dart:math' as math;
+import 'dart:typed_data';
 
+import 'package:audio_session/audio_session.dart' as session;
 import 'package:audio_service/audio_service.dart' as media;
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/foundation.dart'
     show Listenable, defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/services.dart';
@@ -13,16 +17,20 @@ import 'package:just_audio/just_audio.dart';
 import 'package:share_plus/share_plus.dart' show SharePlus, ShareParams;
 import 'package:path_provider/path_provider.dart';
 
+import '../../core/network/dio_client.dart';
 import '../../core/storage/cover_cache.dart';
-import 'artist_photo.dart';
+import '../auth/data/user.dart';
+import '../auth/state/auth_controller.dart';
 import 'music_api.dart';
 import 'player_title.dart';
 part '../search/data/discovery.dart';
 part '../search/ui/search_page.dart';
 part 'now_playing.dart';
 part 'listener.dart';
+part 'queue.dart';
 part 'album_page.dart';
 part 'playlists.dart';
+part 'listener_profile.dart';
 part 'lyrics_page.dart';
 part 'artist_details.dart';
 part 'music_service.dart';
@@ -91,12 +99,14 @@ class HomePage extends StatefulWidget {
     super.key,
     this.onProfile,
     this.displayName,
+    this.listener,
     this.api,
     this.audio,
   });
   final MusicApi? api;
   final AudioPlayer? audio;
   final String? displayName;
+  final User? listener;
   final FutureOr<void> Function()? onProfile;
   @override
   State<HomePage> createState() => _HomePageState();
@@ -134,15 +144,9 @@ class _HomePageState extends State<HomePage> {
     if (widget.api == null) {
       player = _Player.preview();
     } else {
-      widget.api!.artist().ignore();
       load();
+      if (widget.listener != null) _preparedProfile = _ProfileLoad(widget.api!);
     }
-  }
-
-  @override
-  void didUpdateWidget(HomePage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.api != widget.api) widget.api?.artist().ignore();
   }
 
   List<Release> albums = [];
@@ -188,7 +192,52 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
-  String? get displayName => widget.displayName;
+  String? get displayName => widget.listener?.displayName ?? widget.displayName;
+  _ProfileLoad? _preparedProfile;
+  bool _openingProfile = false;
+
+  @override
+  void didUpdateWidget(HomePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.listener?.id != widget.listener?.id ||
+        oldWidget.api != widget.api) {
+      _preparedProfile = null;
+    }
+  }
+
+  Future<void> _profile() async {
+    if (_openingProfile || widget.api == null) return;
+    _openingProfile = true;
+    final cached = _preparedProfile;
+    if (cached == null ||
+        DateTime.now().difference(cached.started) >
+            const Duration(seconds: 30)) {
+      _preparedProfile = _ProfileLoad(widget.api!);
+    }
+    final pending = _preparedProfile!;
+    final data = await pending.read();
+    _openingProfile = false;
+    if (!mounted ||
+        tab != 0 ||
+        pending != _preparedProfile ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    _preparedProfile = null;
+    final studio = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) =>
+            Theme(data: _musicTheme, child: _ListenerProfile(this, data)),
+      ),
+    );
+    if (!mounted) return;
+    if (studio == true) {
+      await _studio();
+    } else {
+      setState(() {});
+    }
+  }
+
   Future<void> _studio() async {
     final api = widget.api;
     api?.pauseListener = () {
@@ -253,18 +302,16 @@ class _HomePageState extends State<HomePage> {
                           child: Row(
                             children: [
                               IconButton(
-                                tooltip: 'Creator Studio',
-                                onPressed: widget.onProfile == null
+                                tooltip: widget.listener == null
+                                    ? 'Creator Studio'
+                                    : 'Your profile',
+                                onPressed: widget.listener != null
+                                    ? _profile
+                                    : widget.onProfile == null
                                     ? null
                                     : _studio,
                                 padding: EdgeInsets.zero,
-                                icon: CircleAvatar(
-                                  radius: 19,
-                                  backgroundColor: Color(0xffff5969),
-                                  child: widget.api == null
-                                      ? const _Art('profile', 36, round: true)
-                                      : ArtistPhoto(widget.api!, size: 36),
-                                ),
+                                icon: _ListenerAvatar(widget.listener, 38),
                               ),
                               const SizedBox(width: 6),
                               Expanded(

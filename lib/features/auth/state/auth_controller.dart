@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_sign_in/google_sign_in.dart';
@@ -22,6 +24,8 @@ class AuthController extends AsyncNotifier<User?> {
       'id': user.id,
       'email': user.email,
       'display_name': user.displayName,
+      'avatar_url': user.avatarUrl,
+      'bio': user.bio,
     }, const Duration(hours: 1));
   }
 
@@ -104,6 +108,27 @@ class AuthController extends AsyncNotifier<User?> {
     await _complete(await _api.google(idToken));
   }
 
+  Future<void> _applyProfile(Future<User> Function(User) request) async {
+    final current = state.value!;
+    final updated = await request(current);
+    if (!ref.mounted || state.value != current || updated.id != current.id) {
+      return;
+    }
+    state = AsyncData(updated);
+    await _saveProfile(updated);
+  }
+
+  Future<void> editProfile(String name, String bio) =>
+      _applyProfile((_) => _api.editProfile(name, bio));
+  Future<void> avatar(Uint8List? bytes) => _applyProfile(
+    (user) async => User(
+      id: user.id,
+      email: user.email,
+      displayName: user.displayName,
+      bio: user.bio,
+      avatarUrl: await _api.avatar(bytes),
+    ),
+  );
   Future<void> logout() async {
     try {
       await _api.logout(); // best effort
