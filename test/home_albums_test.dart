@@ -59,6 +59,49 @@ class _Catalog extends MusicApi {
 }
 
 void main() {
+  for (final playlist in [false, true]) {
+    testWidgets(
+      'Pinned controls on a short ${playlist ? "playlist" : "album"} at phone width',
+      (t) async {
+        await t.binding.setSurfaceSize(const Size(320, 640));
+        addTearDown(() => t.binding.setSurfaceSize(null));
+        final engine = Engine();
+        await t.pumpWidget(
+          MaterialApp(
+            home: HomePage(api: _Catalog(), audio: engine),
+          ),
+        );
+        await t.pumpAndSettle();
+        if (playlist) {
+          await t.tap(find.text('Playlist'));
+          await t.pumpAndSettle();
+        }
+        final title = playlist ? 'VannDa Mix' : 'First Light';
+        await t.tap(find.text(title).first);
+        await t.pumpAndSettle();
+        final play = find.byTooltip('Play collection');
+        final initial = t.getCenter(play).dy;
+        expect(find.byKey(const ValueKey('collapsed-title')), findsNothing);
+        await t.drag(
+          find.byType(CustomScrollView).first,
+          const Offset(0, -600),
+        );
+        await t.pumpAndSettle();
+        expect(find.byKey(const ValueKey('collapsed-title')), findsOneWidget);
+        expect(t.getCenter(play).dy, lessThan(initial));
+        expect(play.hitTestable(), findsOneWidget);
+        await t.tap(find.byTooltip('Save $title'));
+        await t.pumpAndSettle();
+        expect(find.byTooltip('Unsave $title'), findsOneWidget);
+        await t.tap(play);
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 600));
+        expect(engine.source, isNotNull);
+        await t.pumpWidget(const SizedBox());
+      },
+    );
+  }
+
   testWidgets(
     'Home shows saved artwork even when upload finishes after returning from Studio',
     (t) async {

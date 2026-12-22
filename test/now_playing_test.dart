@@ -3,6 +3,38 @@ import 'package:material_ui/material_ui.dart';
 import 'package:musicapp_flutter/features/music/home_page.dart';
 
 void main() {
+  testWidgets(
+    'Scrolling pins playback controls and returns to the full cover',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(375, 812));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      await t.pumpWidget(const MaterialApp(home: HomePage()));
+      await t.tap(find.text('Monster').last);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 600));
+      final cover = find.byKey(const ValueKey('cover-rotation'));
+      final bar = find.byKey(const ValueKey('compact-player'));
+      expect(cover.hitTestable(), findsOneWidget);
+      expect(bar, findsNothing);
+      await t.drag(cover, const Offset(0, -920));
+      await t.pump(const Duration(seconds: 1));
+      expect(t.getTopLeft(bar).dy, 0);
+      expect(find.text('Credits'), findsNothing);
+      expect(find.text('Up next').hitTestable(), findsOneWidget);
+      await t.tap(find.descendant(of: bar, matching: find.byTooltip('Pause')));
+      await t.pumpAndSettle();
+      expect(
+        find.descendant(of: bar, matching: find.byTooltip('Play')),
+        findsOneWidget,
+      );
+      await t.tap(find.byTooltip('Back to top'));
+      await t.pumpAndSettle();
+      expect(cover.hitTestable(), findsOneWidget);
+      expect(bar, findsNothing);
+      expect(find.byTooltip('Play').hitTestable(), findsOneWidget);
+    },
+  );
+
   testWidgets('Player expands the mini cover and fades in', (t) async {
     await t.pumpWidget(const MaterialApp(home: HomePage()));
     await t.tap(find.text('Monster').last);
@@ -45,6 +77,9 @@ void main() {
       }
 
       await tap(find.text('Monster').last);
+      expect(find.byType(ClipOval), findsWidgets);
+      expect(find.text('Lyrics'), findsNothing);
+      expect(find.text('Try again'), findsNothing);
       double angle() => t
           .widget<RotationTransition>(
             find.byKey(const ValueKey('cover-rotation')),
@@ -68,7 +103,7 @@ void main() {
       await tap(find.byType(Slider));
       expect(find.text('1:42'), findsOneWidget);
       await tap(find.byTooltip('Next'));
-      expect(find.text('Midnight City'), findsOneWidget);
+      expect(find.text('Midnight City').hitTestable(), findsOneWidget);
       await tap(find.byTooltip('Queue'));
       await tap(find.text('Golden Hour'));
       await tap(find.byTooltip('Pause'));

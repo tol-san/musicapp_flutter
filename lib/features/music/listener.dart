@@ -818,7 +818,8 @@ class _LibraryShelf extends StatelessWidget {
 }
 
 class _Library extends StatelessWidget {
-  const _Library(this.player, this.sections, this.albums);
+  const _Library(this.player, this.sections, this.albums, this.session);
+  final _SearchSession session;
   final List<Release> albums;
   final Map<String, List<int>> sections;
   final _Player player;
@@ -835,14 +836,8 @@ class _Library extends StatelessWidget {
       for (final id in sections[key] ?? <int>[])
         if (indexById.containsKey(id)) indexById[id]!,
     ];
-    void openAlbum(Release album) {
-      final theme = Theme.of(context);
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => Theme(data: theme, child: _AlbumPage(album, player)),
-        ),
-      );
-    }
+    void openAlbum(Release album) =>
+        _showCollection(context, player, session, album: album);
 
     Widget shelf(String title, List<int> ids) => _Section(
       title,
@@ -861,7 +856,7 @@ class _Library extends StatelessWidget {
           Padding(
             padding: _inset,
             child: Material(
-              color: _purple,
+              color: _musicSurface,
               borderRadius: BorderRadius.circular(12),
               clipBehavior: Clip.antiAlias,
               child: InkWell(
@@ -1006,9 +1001,9 @@ class _QueueState extends State<_Queue> {
   Widget build(BuildContext context) {
     final player = widget.player;
     return Scaffold(
-      backgroundColor: const Color(0xfff6fbfe),
+      backgroundColor: _musicBackground,
       appBar: AppBar(
-        backgroundColor: const Color(0xfff6fbfe),
+        backgroundColor: _musicBackground,
         centerTitle: true,
         leading: IconButton(
           tooltip: 'Close queue',
@@ -1021,7 +1016,7 @@ class _QueueState extends State<_Queue> {
             fontFamily: 'Poppins',
             fontSize: 19,
             fontWeight: _bold,
-            color: _ink,
+            color: _white,
           ),
         ),
       ),
@@ -1040,8 +1035,8 @@ class _QueueState extends State<_Queue> {
               return ListTile(
                 leading: _Art(art, 46),
                 selected: current,
-                selectedColor: _purple,
-                selectedTileColor: const Color(0xffefe4fa),
+                selectedColor: _musicAccent,
+                selectedTileColor: _musicSurface,
                 title: Text(
                   title,
                   maxLines: 1,
@@ -1080,7 +1075,9 @@ class _SongControl extends StatelessWidget {
     final playing = current && player.playing;
     return IconButton(
       tooltip: playing ? 'Pause' : 'Play',
-      color: _purple,
+      color: Theme.of(context).brightness == Brightness.dark
+          ? _musicAccent
+          : _purple,
       iconSize: 28,
       icon: Icon(
         playing

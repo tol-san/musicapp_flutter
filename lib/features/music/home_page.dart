@@ -1,3 +1,4 @@
+import 'dart:ui' show ImageFilter, TileMode;
 import 'dart:async';
 import 'dart:io' show Directory, File;
 import 'dart:math' as math;
@@ -16,11 +17,34 @@ import '../../core/storage/cover_cache.dart';
 import 'artist_photo.dart';
 import 'music_api.dart';
 import 'player_title.dart';
+part '../search/data/discovery.dart';
+part '../search/ui/search_page.dart';
 part 'now_playing.dart';
 part 'listener.dart';
 part 'album_page.dart';
+part 'playlists.dart';
 part 'lyrics_page.dart';
+part 'artist_details.dart';
 part 'music_service.dart';
+
+const _musicBackground = Color(0xff101014);
+const _musicSurface = Color(0xff26262e);
+const _musicAccent = Color(0xffcfacff);
+const _musicMuted = Color(0xffb7b6c1);
+
+final _musicTheme = ThemeData(
+  brightness: Brightness.dark,
+  scaffoldBackgroundColor: _musicBackground,
+  colorScheme: const ColorScheme.dark(
+    surface: _musicBackground,
+    primary: _musicAccent,
+    onPrimary: _musicBackground,
+    onSurface: _white,
+    onSurfaceVariant: _musicMuted,
+  ),
+  fontFamily: 'Poppins',
+  fontFamilyFallback: const ['GoogleSansKhmer'],
+);
 
 const _ink = Color(0xff102838);
 const _purple = Color(0xff57058e);
@@ -81,6 +105,28 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   _Player? player;
   bool failed = false;
+  int tab = 0;
+  bool get searching => tab == 1;
+  void selectTab(int value) => setState(() => tab = value);
+  Future<void> openCollection(_Result item) async {
+    final current = player;
+    if (current == null) return;
+    final match = item.kind == 'Album'
+        ? albums
+              .where((a) => a.title.toLowerCase() == item.title.toLowerCase())
+              .firstOrNull
+        : null;
+    await _showCollection(
+      context,
+      current,
+      searchSession,
+      album: match,
+      item: match == null ? item : null,
+    );
+    if (mounted) setState(() {});
+  }
+
+  final searchSession = _SearchSession();
   Map<String, List<int>> sections = {};
   @override
   void initState() {
@@ -168,170 +214,189 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) => Theme(
-    data: Theme.of(context).copyWith(
-      textTheme: Theme.of(context).textTheme.apply(
-        fontFamily: 'Poppins',
-        fontFamilyFallback: const ['GoogleSansKhmer'],
-        bodyColor: _ink,
-        displayColor: _ink,
-      ),
-    ),
+    data: _musicTheme,
     child: Scaffold(
-      backgroundColor: const Color(0xfff6fbfe),
-      bottomNavigationBar: player != null && player!.queue.isNotEmpty
-          ? AnnotatedRegion<SystemUiOverlayStyle>(
-              value: const SystemUiOverlayStyle(
-                systemNavigationBarColor: Colors.transparent,
-                systemNavigationBarDividerColor: Colors.transparent,
-                systemNavigationBarIconBrightness: Brightness.light,
-                systemNavigationBarContrastEnforced: false,
-              ),
-              child: _PlayerBar(player!),
-            )
-          : null,
-      body: SafeArea(
-        bottom: false,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
-            child: ListView(
-              padding: const EdgeInsets.symmetric(vertical: 18),
-              children: [
-                Padding(
-                  padding: _inset,
-                  child: Row(
-                    children: [
-                      IconButton(
-                        tooltip: 'Creator Studio',
-                        onPressed: widget.onProfile == null ? null : _studio,
-                        padding: EdgeInsets.zero,
-                        icon: CircleAvatar(
-                          radius: 19,
-                          backgroundColor: Color(0xffff5969),
-                          child: widget.api == null
-                              ? const _Art('profile', 36, round: true)
-                              : ArtistPhoto(widget.api!, size: 36),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (displayName?.trim().isNotEmpty == true)
-                              Text(
-                                'Hello $displayName',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: _purple,
-                                  fontSize: 12,
-                                  fontWeight: _bold,
+      bottomNavigationBar: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: const SystemUiOverlayStyle(
+          systemNavigationBarColor: Colors.transparent,
+          systemNavigationBarDividerColor: Colors.transparent,
+          systemNavigationBarIconBrightness: Brightness.light,
+          systemNavigationBarContrastEnforced: false,
+        ),
+        child: _PlayerBar(player, tab: tab, onTab: selectTab),
+      ),
+      body: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: const SystemUiOverlayStyle(
+          statusBarColor: Colors.transparent,
+          statusBarIconBrightness: Brightness.light,
+          statusBarBrightness: Brightness.dark,
+        ),
+        child: SafeArea(
+          bottom: false,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: tab == 2
+                  ? _Playlists(searchSession, openCollection)
+                  : searching
+                  ? _MusicSearch(
+                      onCollection: openCollection,
+                      session: searchSession,
+                      onHome: () => selectTab(0),
+                    )
+                  : ListView(
+                      key: const PageStorageKey('music-home'),
+                      padding: const EdgeInsets.symmetric(vertical: 18),
+                      children: [
+                        Padding(
+                          padding: _inset,
+                          child: Row(
+                            children: [
+                              IconButton(
+                                tooltip: 'Creator Studio',
+                                onPressed: widget.onProfile == null
+                                    ? null
+                                    : _studio,
+                                padding: EdgeInsets.zero,
+                                icon: CircleAvatar(
+                                  radius: 19,
+                                  backgroundColor: Color(0xffff5969),
+                                  child: widget.api == null
+                                      ? const _Art('profile', 36, round: true)
+                                      : ArtistPhoto(widget.api!, size: 36),
                                 ),
                               ),
-                            const Text(
-                              'What’s your vibe today?',
-                              style: TextStyle(
-                                fontSize: 19,
-                                fontWeight: _bold,
-                                color: Color(0xff101116),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if (displayName?.trim().isNotEmpty == true)
+                                      Text(
+                                        'Hello $displayName',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: _musicAccent,
+                                          fontSize: 12,
+                                          fontWeight: _bold,
+                                        ),
+                                      ),
+                                    const Text(
+                                      'What’s your vibe today?',
+                                      style: TextStyle(
+                                        fontSize: 19,
+                                        fontWeight: _bold,
+                                        color: _white,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 8),
-                const Divider(
-                  height: 1,
-                  thickness: 1,
-                  color: Color(0xffdfe2ed),
-                ),
-                if (widget.api != null)
-                  if (failed || player?.queue.isEmpty == true)
-                    Padding(
-                      padding: const EdgeInsets.all(32),
-                      child: Column(
-                        children: [
-                          Text(
-                            failed
-                                ? 'Couldn’t load music.'
-                                : 'No published songs yet.',
+                            ],
                           ),
-                          TextButton(
-                            onPressed: () {
-                              setState(() {
-                                failed = false;
-                                player?.dispose();
-                                player = null;
-                              });
-                              load();
-                            },
-                            child: const Text('Retry'),
+                        ),
+                        const SizedBox(height: 8),
+                        const Divider(
+                          height: 1,
+                          thickness: 1,
+                          color: Colors.white12,
+                        ),
+                        if (widget.api != null)
+                          if (failed || player?.queue.isEmpty == true)
+                            Padding(
+                              padding: const EdgeInsets.all(32),
+                              child: Column(
+                                children: [
+                                  Text(
+                                    failed
+                                        ? 'Couldn’t load music.'
+                                        : 'No published songs yet.',
+                                  ),
+                                  TextButton(
+                                    onPressed: () {
+                                      setState(() {
+                                        failed = false;
+                                        player?.dispose();
+                                        player = null;
+                                      });
+                                      load();
+                                    },
+                                    child: const Text('Retry'),
+                                  ),
+                                ],
+                              ),
+                            )
+                          else if (player == null)
+                            const LinearProgressIndicator()
+                          else
+                            ValueListenableBuilder(
+                              valueListenable: widget.api!.albumPreviews,
+                              builder: (_, _, _) => _Library(
+                                player!,
+                                sections,
+                                albums,
+                                searchSession,
+                              ),
+                            )
+                        else ...[
+                          const _Section('Recently Played', _Shelf(_recent)),
+                          const _Section('New Releases', _Release()),
+                          const _Section(
+                            'Your Favorite Artists',
+                            _Shelf(_artists, artists: true),
+                          ),
+                          const _Section(
+                            'Your Top Mixes',
+                            _Shelf(_mixes, mixes: true),
+                          ),
+                          const _Section(
+                            'Recommended for You',
+                            _Tracks(_songs),
+                          ),
+                          const _Section(
+                            'Trending in Cambodia',
+                            _Tracks(_trending, ranked: true),
+                          ),
+                          const _Section(
+                            'Made for You',
+                            _Shelf([
+                              ('clouds', 'Fresh Finds', ''),
+                              ('road', 'On Repeat', ''),
+                              ('live', 'Weekend Hits', ''),
+                              ('stage', 'After Hours', ''),
+                            ]),
+                          ),
+                          const _Section(
+                            'Because You Like VannDa',
+                            _Shelf([
+                              ('city', 'Khmer Hip-Hop', ''),
+                              ('artist5', 'VannDa Radio', ''),
+                              ('neon', 'Phnom Penh', ''),
+                              ('vinyl', 'Rap Classics', ''),
+                            ]),
+                          ),
+                          const _Section('Mood & Activity', _Moods()),
+                          const _Section(
+                            'Albums You Might Like',
+                            _Shelf([
+                              ('mountain', 'Horizons', ''),
+                              ('flowers', 'Wildflower', ''),
+                              ('forest', 'In the Woods', ''),
+                              ('ocean', 'Blue Hour', ''),
+                            ]),
+                          ),
+                          const _Section(
+                            'Discover Something New',
+                            _Tracks([
+                              ('chill', 'Soft Spot', 'Keshi'),
+                              ('drive', 'Drive', 'Oh Wonder'),
+                              ('ocean', 'Ocean Eyes', 'Billie Eilish'),
+                            ]),
                           ),
                         ],
-                      ),
-                    )
-                  else if (player == null)
-                    const LinearProgressIndicator()
-                  else
-                    ValueListenableBuilder(
-                      valueListenable: widget.api!.albumPreviews,
-                      builder: (_, _, _) => _Library(player!, sections, albums),
-                    )
-                else ...[
-                  const _Section('Recently Played', _Shelf(_recent)),
-                  const _Section('New Releases', _Release()),
-                  const _Section(
-                    'Your Favorite Artists',
-                    _Shelf(_artists, artists: true),
-                  ),
-                  const _Section('Your Top Mixes', _Shelf(_mixes, mixes: true)),
-                  const _Section('Recommended for You', _Tracks(_songs)),
-                  const _Section(
-                    'Trending in Cambodia',
-                    _Tracks(_trending, ranked: true),
-                  ),
-                  const _Section(
-                    'Made for You',
-                    _Shelf([
-                      ('clouds', 'Fresh Finds', ''),
-                      ('road', 'On Repeat', ''),
-                      ('live', 'Weekend Hits', ''),
-                      ('stage', 'After Hours', ''),
-                    ]),
-                  ),
-                  const _Section(
-                    'Because You Like VannDa',
-                    _Shelf([
-                      ('city', 'Khmer Hip-Hop', ''),
-                      ('artist5', 'VannDa Radio', ''),
-                      ('neon', 'Phnom Penh', ''),
-                      ('vinyl', 'Rap Classics', ''),
-                    ]),
-                  ),
-                  const _Section('Mood & Activity', _Moods()),
-                  const _Section(
-                    'Albums You Might Like',
-                    _Shelf([
-                      ('mountain', 'Horizons', ''),
-                      ('flowers', 'Wildflower', ''),
-                      ('forest', 'In the Woods', ''),
-                      ('ocean', 'Blue Hour', ''),
-                    ]),
-                  ),
-                  const _Section(
-                    'Discover Something New',
-                    _Tracks([
-                      ('chill', 'Soft Spot', 'Keshi'),
-                      ('drive', 'Drive', 'Oh Wonder'),
-                      ('ocean', 'Ocean Eyes', 'Billie Eilish'),
-                    ]),
-                  ),
-                ],
-              ],
+                      ],
+                    ),
             ),
           ),
         ),
@@ -442,7 +507,7 @@ class _Shelf extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: mixes ? 12 : 13,
-                      color: mixes ? Colors.blueGrey : _ink,
+                      color: mixes ? _musicMuted : _white,
                     ),
                   ),
                 ],
@@ -462,7 +527,7 @@ class _Release extends StatelessWidget {
     child: ClipRRect(
       borderRadius: BorderRadius.circular(12),
       child: ColoredBox(
-        color: _purple,
+        color: _musicSurface,
         child: IntrinsicHeight(
           child: Row(
             children: [
@@ -536,11 +601,14 @@ class _Tracks extends StatelessWidget {
               if (ranked)
                 Text(
                   '0${i + 1}',
-                  style: const TextStyle(fontWeight: _bold, color: _purple),
+                  style: const TextStyle(
+                    fontWeight: _bold,
+                    color: _musicAccent,
+                  ),
                 ),
               _Art(id, 48),
               Expanded(child: _Labels(title, artist)),
-              const Icon(Icons.more_horiz_rounded, color: _ink),
+              const Icon(Icons.more_horiz_rounded, color: _musicMuted),
             ],
           ),
       ],
@@ -561,7 +629,7 @@ class _Labels extends StatelessWidget {
         title,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(fontWeight: _bold, color: light ? _white : _ink),
+        style: const TextStyle(fontWeight: _bold, color: _white),
       ),
       Text(
         subtitle,
@@ -569,7 +637,7 @@ class _Labels extends StatelessWidget {
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
           fontSize: 12,
-          color: light ? Colors.white70 : Colors.blueGrey,
+          color: light ? Colors.white70 : _musicMuted,
         ),
       ),
     ],
@@ -625,120 +693,142 @@ class _Moods extends StatelessWidget {
 }
 
 class _PlayerBar extends StatelessWidget {
-  const _PlayerBar(this.player, {this.compact = false});
+  const _PlayerBar(
+    this.current, {
+    this.compact = false,
+    this.onOpenPlayer,
+    this.tab = 0,
+    this.onTab,
+  });
+  final _Player? current;
+  final VoidCallback? onOpenPlayer;
+  final int tab;
+  final ValueChanged<int>? onTab;
   final bool compact;
-  final _Player player;
   @override
   Widget build(BuildContext context) => Container(
     decoration: const BoxDecoration(
+      color: Color(0xff1d1c24),
       borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      gradient: LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [_purple, Color(0xff8200dc)],
-      ),
     ),
     child: SafeArea(
       top: false,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          ListenableBuilder(
-            listenable: player,
-            builder: (context, _) {
-              final (art, title, artist) = player.track;
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: InkWell(
-                            onTap: () => _open(context, player),
-                            child: Row(
-                              spacing: 10,
-                              children: [
-                                _CoverHero(
-                                  player: player,
-                                  child: SizedBox.square(
-                                    dimension: 44,
-                                    child: ClipOval(child: _PlayerArtwork(art)),
-                                  ),
-                                ),
-                                Expanded(
-                                  child: _SongDetails(
-                                    player.index,
-                                    child: _Labels(
-                                      title,
-                                      player.error ?? artist,
-                                      light: true,
+          if (current case final player? when player.queue.isNotEmpty)
+            ListenableBuilder(
+              listenable: player,
+              builder: (context, _) {
+                final (art, title, artist) = player.track;
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: InkWell(
+                              onTap:
+                                  onOpenPlayer ?? () => _open(context, player),
+                              child: Row(
+                                spacing: 10,
+                                children: [
+                                  _CoverHero(
+                                    player: player,
+                                    child: SizedBox.square(
+                                      dimension: 44,
+                                      child: ClipOval(
+                                        child: _PlayerArtwork(art),
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                  Expanded(
+                                    child: _SongDetails(
+                                      player.index,
+                                      child: _Labels(
+                                        title,
+                                        player.error ?? artist,
+                                        light: true,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
-                        _Control(
-                          'Previous',
-                          Icons.skip_previous_rounded,
-                          player.previous,
-                          size: 27,
-                        ),
-                        _Control(
-                          player.playing ? 'Pause' : 'Play',
-                          player.playing
-                              ? Icons.pause_circle_filled_rounded
-                              : Icons.play_circle_fill_rounded,
-                          player.togglePlaying,
-                          size: 40,
-                        ),
-                        _Control(
-                          'Next',
-                          Icons.skip_next_rounded,
-                          player.next,
-                          size: 27,
-                        ),
-                      ],
+                          _Control(
+                            'Previous',
+                            Icons.skip_previous_rounded,
+                            player.previous,
+                            size: 27,
+                          ),
+                          _Control(
+                            player.playing ? 'Pause' : 'Play',
+                            player.playing
+                                ? Icons.pause_circle_filled_rounded
+                                : Icons.play_circle_fill_rounded,
+                            player.togglePlaying,
+                            size: 40,
+                          ),
+                          _Control(
+                            'Next',
+                            Icons.skip_next_rounded,
+                            player.next,
+                            size: 27,
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
-              );
-            },
-          ),
+                  ],
+                );
+              },
+            ),
           if (!compact) ...[
-            const Divider(height: 1, thickness: 1, color: Colors.white24),
+            if (current?.queue.isNotEmpty == true)
+              const Divider(height: 1, thickness: 1, color: Colors.white24),
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
-                  for (final (icon, title) in const [
+                  for (final (index, (icon, title)) in const [
                     (Icons.home_rounded, 'Home'),
                     (Icons.search_rounded, 'Search'),
                     (Icons.library_music_outlined, 'Playlist'),
-                  ])
+                  ].indexed)
                     Expanded(
-                      child: Column(
-                        children: [
-                          Icon(
-                            icon,
-                            size: 26,
-                            color: title == 'Home' ? _white : Colors.white70,
+                      child: Semantics(
+                        selected: index == tab,
+                        button: true,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => onTab?.call(index),
+                          child: Column(
+                            children: [
+                              Icon(
+                                icon,
+                                size: 26,
+                                color: index == tab
+                                    ? _musicAccent
+                                    : Colors.white70,
+                              ),
+                              Text(
+                                title,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: index == tab
+                                      ? _musicAccent
+                                      : Colors.white70,
+                                  fontWeight: index == tab
+                                      ? _bold
+                                      : FontWeight.normal,
+                                ),
+                              ),
+                            ],
                           ),
-                          Text(
-                            title,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: title == 'Home' ? _white : Colors.white70,
-                              fontWeight: title == 'Home'
-                                  ? _bold
-                                  : FontWeight.normal,
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
                     ),
                 ],

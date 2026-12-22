@@ -1,6 +1,11 @@
 part of 'home_page.dart';
 
-const _coral = Color(0xffd94b50);
+const _lyricsSurface = Color(0xff393244);
+
+// Let the blurred artwork show through each muted tint.
+const _exploreSurface = Color(0xb52b393b);
+const _nextSurface = Color(0xb52d3444);
+const _descriptionSurface = Color(0xb53e303b);
 const _words = TextStyle(
   color: _white,
   fontSize: 16,
@@ -9,27 +14,29 @@ const _words = TextStyle(
 );
 const _sectionTitle = TextStyle(fontSize: 20, height: 1.3, fontWeight: _bold);
 
-void _openSongInfo(BuildContext context, _Player player) {
-  final theme = Theme.of(context);
-  Navigator.push(
-    context,
-    MaterialPageRoute<void>(
-      fullscreenDialog: true,
-      builder: (_) => Theme(
-        data: theme,
-        child: ListenableBuilder(
-          listenable: player,
-          builder: (_, _) => _SongInfo(player, key: ValueKey(player.index)),
-        ),
+Future<void> _shareSong(BuildContext context, _Player player) async {
+  final (_, title, artist) = player.track;
+  final box = context.findRenderObject() as RenderBox;
+  try {
+    await SharePlus.instance.share(
+      ShareParams(
+        text: [title, artist].where((s) => s.isNotEmpty).join(' — '),
+        sharePositionOrigin: box.localToGlobal(Offset.zero) & box.size,
       ),
-    ),
-  );
+    );
+  } catch (_) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Unable to share this song.')),
+      );
+    }
+  }
 }
 
 class _SongInfo extends StatefulWidget {
-  const _SongInfo(this.player, {super.key});
+  const _SongInfo(this.player, this.index);
   final _Player player;
-
+  final int index;
   @override
   State<_SongInfo> createState() => _SongInfoState();
 }
@@ -38,125 +45,229 @@ class _SongInfoState extends State<_SongInfo> {
   _Player get player => widget.player;
   Track? get song => player.api == null ? null : player.tracks[player.index];
   late Future<SongLyrics?> lyrics = _readLyrics();
-  bool expanded = false;
-  bool bottom = false;
+  bool expanded = false, bottom = false, vinyl = true;
+  final scroll = ScrollController();
+  Future<SongLyrics?> _readLyrics() async {
+    final data = await player.api?.lyrics(song!.id);
+    if (data == null ||
+        (data.text.trim().isEmpty &&
+            !data.lines.any((line) => line.text.trim().isNotEmpty))) {
+      return null;
+    }
+    return data;
+  }
 
-  Future<SongLyrics?> _readLyrics() async => player.api?.lyrics(song!.id);
+  @override
+  void didUpdateWidget(_SongInfo oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index != widget.index) {
+      lyrics = _readLyrics();
+      expanded = false;
+      bottom = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    scroll.dispose();
+    super.dispose();
+  }
+
+  void moveTo(double offset) {
+    if (!scroll.hasClients) return;
+    final target = offset.clamp(0.0, scroll.position.maxScrollExtent);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      scroll.jumpTo(target);
+      return;
+    }
+    scroll.animateTo(
+      target,
+      duration: const Duration(milliseconds: 340),
+      curve: Curves.easeOutCubic,
+    );
+  }
 
   void collapse() => setState(() {
     expanded = false;
     bottom = false;
   });
 
+  Widget compactBar({bool reader = false}) {
+    final (_, title, artist) = player.track;
+    return Material(
+      key: const ValueKey('compact-player'),
+      color: const Color(0xff201d28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            height: 62,
+            child: Row(
+              children: [
+                IconButton(
+                  tooltip: reader ? 'Back to song' : 'Back to top',
+                  onPressed: reader ? collapse : () => moveTo(0),
+                  icon: Icon(
+                    reader
+                        ? Icons.keyboard_arrow_down_rounded
+                        : Icons.keyboard_arrow_up_rounded,
+                  ),
+                ),
+                Expanded(
+                  child: InkWell(
+                    onTap: reader ? collapse : () => moveTo(0),
+                    child: _Labels(title, artist),
+                  ),
+                ),
+                if (!reader) _LikeButton(player),
+                _Control(
+                  player.playing ? 'Pause' : 'Play',
+                  player.playing
+                      ? Icons.pause_rounded
+                      : Icons.play_arrow_rounded,
+                  player.togglePlaying,
+                  size: 32,
+                ),
+                const SizedBox(width: 6),
+              ],
+            ),
+          ),
+          if (reader)
+            _SongProgress(player, true)
+          else
+            ValueListenableBuilder(
+              valueListenable: player.progress,
+              builder: (_, pos, _) => LinearProgressIndicator(
+                value: (pos / player.duration).clamp(0.0, 1.0),
+                minHeight: 2,
+                color: _white,
+                backgroundColor: Colors.white24,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final (_, title, artist) = player.track;
-    final color = expanded ? _white : _ink;
+    final (art, _, artist) = player.track;
     return PopScope(
       canPop: !expanded,
       onPopInvokedWithResult: (popped, _) {
         if (!popped && expanded) collapse();
       },
-      child: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: expanded
-            ? SystemUiOverlayStyle.light
-            : SystemUiOverlayStyle.dark,
-        child: Scaffold(
-          backgroundColor: expanded ? _coral : const Color(0xfff6fbfe),
-          body: SafeArea(
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 680),
-                child: Column(
+      child: Scaffold(
+        body: LayoutBuilder(
+          builder: (context, box) {
+            final padding = MediaQuery.paddingOf(context);
+            final height = math.max(480.0, box.maxHeight - padding.vertical);
+            return FutureBuilder<SongLyrics?>(
+              future: lyrics,
+              builder: (context, snapshot) {
+                final text = snapshot.connectionState == ConnectionState.done
+                    ? snapshot.data
+                    : null;
+                final reading = expanded && text != null;
+                return Stack(
+                  fit: StackFit.expand,
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 6, 4),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: InkWell(
-                              onTap: expanded
-                                  ? collapse
-                                  : () => Navigator.pop(context),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: _bold,
-                                      color: color,
-                                    ),
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      height: height + padding.top,
+                      child: _PlayerBackdrop(art),
+                    ),
+                    SafeArea(
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 600),
+                          child: Offstage(
+                            offstage: reading,
+                            child: Stack(
+                              children: [
+                                SingleChildScrollView(
+                                  controller: scroll,
+                                  child: Column(
+                                    children: [
+                                      SizedBox(
+                                        height: height,
+                                        child: _PlayerFront(
+                                          player,
+                                          text,
+                                          vinyl,
+                                          () => setState(() => vinyl = !vinyl),
+                                          () => moveTo(height - 64),
+                                        ),
+                                      ),
+                                      ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          minHeight: height - 64,
+                                        ),
+                                        child: Padding(
+                                          padding: const EdgeInsets.fromLTRB(
+                                            16,
+                                            8,
+                                            16,
+                                            16,
+                                          ),
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.stretch,
+                                            children: [
+                                              if (text != null) _preview(text),
+                                              ..._discovery(artist),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                  Text(
-                                    artist,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w500,
-                                      color: color,
-                                    ),
-                                  ),
-                                ],
-                              ),
+                                ),
+                                AnimatedBuilder(
+                                  animation: scroll,
+                                  builder: (_, child) {
+                                    final y = scroll.hasClients
+                                        ? scroll.offset
+                                        : 0.0;
+                                    final reveal = ((y - height + 216) / 64)
+                                        .clamp(0.0, 1.0);
+                                    if (reveal == 0) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    return ClipRect(
+                                      child: FractionalTranslation(
+                                        translation: Offset(0, reveal - 1),
+                                        child: child,
+                                      ),
+                                    );
+                                  },
+                                  child: compactBar(),
+                                ),
+                              ],
                             ),
                           ),
-                          IconButton(
-                            tooltip: player.playing ? 'Pause' : 'Play',
-                            onPressed: player.togglePlaying,
-                            color: color,
-                            icon: Icon(
-                              player.playing
-                                  ? Icons.pause_rounded
-                                  : Icons.play_arrow_outlined,
-                              size: 32,
-                            ),
-                          ),
-                          if (!expanded)
-                            IconButton(
-                              tooltip: player.liked ? 'Unlike' : 'Like',
-                              onPressed: player.toggleLike,
-                              color: const Color(0xffef424c),
-                              icon: Icon(
-                                player.liked
-                                    ? Icons.favorite
-                                    : Icons.favorite_border,
-                              ),
-                            ),
-                        ],
+                        ),
                       ),
                     ),
-                    _SongProgress(player, expanded),
-                    Expanded(
-                      child: FutureBuilder<SongLyrics?>(
-                        future: lyrics,
-                        builder: (context, snapshot) {
-                          final text = snapshot.data;
-                          if (expanded && text != null) return _reader(text);
-                          return ListView(
-                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                    if (reading)
+                      ColoredBox(
+                        color: _lyricsSurface,
+                        child: SafeArea(
+                          child: Column(
                             children: [
-                              _preview(
-                                text,
-                                snapshot.connectionState ==
-                                    ConnectionState.waiting,
-                              ),
-                              ..._discovery(artist),
-                              if (player.error != null) Text(player.error!),
+                              compactBar(reader: true),
+                              Expanded(child: _reader(text)),
                             ],
-                          );
-                        },
+                          ),
+                        ),
                       ),
-                    ),
                   ],
-                ),
-              ),
-            ),
-          ),
+                );
+              },
+            );
+          },
         ),
       ),
     );
@@ -173,61 +284,41 @@ class _SongInfoState extends State<_SongInfo> {
     child: child,
   );
 
-  Widget _preview(SongLyrics? text, bool loading) => Material(
-    color: _coral,
+  Widget _preview(SongLyrics text) => Material(
+    color: _lyricsSurface.withValues(alpha: .82),
     borderRadius: BorderRadius.circular(11),
     clipBehavior: Clip.antiAlias,
     child: InkWell(
-      onTap: text == null ? null : () => setState(() => expanded = true),
+      onTap: () => setState(() => expanded = true),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(19, 21, 19, 0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-              'Lyrics',
-              style: TextStyle(color: _white, fontWeight: _bold, fontSize: 20),
+            Row(
+              children: [
+                const Expanded(child: Text('Lyrics', style: _sectionTitle)),
+                const Icon(Icons.open_in_full_rounded, color: _white, size: 20),
+              ],
             ),
             const SizedBox(height: 18),
-            if (text != null)
-              Semantics(
-                button: true,
-                label: 'Open full lyrics',
-                child: SizedBox(
-                  height: 194,
-                  child: text.lines.isNotEmpty
-                      ? _TimedLyrics(player, text, preview: true)
-                      : _fade(
-                          Text(
-                            text.text,
-                            style: _words,
-                            maxLines: 9,
-                            overflow: TextOverflow.clip,
-                          ),
+            Semantics(
+              button: true,
+              label: 'Open full lyrics',
+              child: SizedBox(
+                height: 194,
+                child: text.lines.isNotEmpty
+                    ? _TimedLyrics(player, text, preview: true)
+                    : _fade(
+                        Text(
+                          text.text,
+                          style: _words,
+                          maxLines: 9,
+                          overflow: TextOverflow.clip,
                         ),
-                ),
-              )
-            else
-              Padding(
-                padding: const EdgeInsets.only(bottom: 20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      loading
-                          ? 'Loading lyrics…'
-                          : 'Lyrics unavailable for this song.',
-                      style: _words,
-                    ),
-                    if (!loading && song != null)
-                      TextButton(
-                        style: TextButton.styleFrom(foregroundColor: _white),
-                        onPressed: () => setState(() => lyrics = _readLyrics()),
-                        child: const Text('Try again'),
                       ),
-                  ],
-                ),
               ),
+            ),
           ],
         ),
       ),
@@ -281,7 +372,7 @@ class _SongInfoState extends State<_SongInfo> {
               builder: (context) => IconButton(
                 tooltip: 'Share song',
                 color: _white,
-                onPressed: () => _share(context),
+                onPressed: () => _shareSong(context, player),
                 icon: const Icon(Icons.ios_share_rounded),
               ),
             ),
@@ -291,55 +382,41 @@ class _SongInfoState extends State<_SongInfo> {
     ],
   );
 
-  Future<void> _share(BuildContext context) async {
-    final (_, title, artist) = player.track;
-    final box = context.findRenderObject() as RenderBox;
-    try {
-      await SharePlus.instance.share(
-        ShareParams(
-          text: [title, artist].where((s) => s.isNotEmpty).join(' — '),
-          sharePositionOrigin: box.localToGlobal(Offset.zero) & box.size,
+  Widget _panel(List<Widget> items, {required Color color}) => Padding(
+    padding: const EdgeInsets.only(top: 12),
+    child: Material(
+      color: color,
+      borderRadius: BorderRadius.circular(14),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: items,
         ),
-      );
-    } catch (_) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Unable to share this song.')),
-        );
-      }
-    }
-  }
-
-  Widget _panel(List<Widget> items) => Container(
-    margin: const EdgeInsets.only(top: 11),
-    padding: const EdgeInsets.fromLTRB(14, 12, 14, 18),
-    decoration: BoxDecoration(
-      color: _white,
-      borderRadius: BorderRadius.circular(11),
-      border: Border.all(color: const Color(0xffc1e8fb)),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: items,
+      ),
     ),
   );
 
   List<Widget> _discovery(String artist) {
     final credits = song?.credits ?? [];
-    final lead = credits.firstOrNull;
-    final name = lead?.name ?? artist;
+    final lead =
+        credits.where((credit) => credit.role == 'Main Artist').firstOrNull ??
+        credits.firstOrNull;
+    final name = artist.isNotEmpty ? artist : lead?.name ?? '';
+    final seen = {(player.track.$2, player.track.$3)};
     final others = [
-      for (var i = 0; i < player.queue.length; i++)
-        if (i != player.index) i,
+      for (final (i, entry) in player.queue.indexed)
+        if (seen.add((entry.$2, entry.$3))) i,
     ];
     final matches = others
         .where(
-          (i) => lead == null
-              ? name.isNotEmpty && player.queue[i].$3 == name
-              : player.tracks[i].credits.any((c) => c.id == lead.id),
+          (i) =>
+              name.isNotEmpty &&
+              player.queue[i].$3.toLowerCase() == name.toLowerCase(),
         )
         .toList();
-    final picks = (matches.isEmpty ? others : matches).take(3).toList();
+    final next = player.repeat ? player.index : player._upNext;
+    final picks = <int>{...matches, ...others}.take(3).toList();
     return [
       if (picks.isNotEmpty)
         _panel([
@@ -349,7 +426,7 @@ class _SongInfoState extends State<_SongInfo> {
               style: _sectionTitle.copyWith(fontWeight: FontWeight.w400),
               children: [
                 TextSpan(
-                  text: matches.isEmpty ? 'more' : name,
+                  text: matches.length < picks.length ? 'more' : name,
                   style: _sectionTitle,
                 ),
               ],
@@ -357,20 +434,40 @@ class _SongInfoState extends State<_SongInfo> {
           ),
           const SizedBox(height: 12),
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               for (final i in picks) ...[
                 if (i != picks.first) const SizedBox(width: 8),
                 Expanded(
-                  child: AspectRatio(
-                    aspectRatio: 1,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
-                      child: Tooltip(
-                        message: 'Play ${player.queue[i].$2}',
-                        child: InkWell(
-                          onTap: () => player.select(i),
-                          child: _cover(player.queue[i].$1),
-                        ),
+                  child: Tooltip(
+                    message: 'Play ${player.queue[i].$2}',
+                    child: InkWell(
+                      onTap: () {
+                        player.leaveAlbum();
+                        player.select(i);
+                        moveTo(0);
+                      },
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          AspectRatio(
+                            aspectRatio: 1,
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(9),
+                              child: _cover(player.queue[i].$1),
+                            ),
+                          ),
+                          const SizedBox(height: 7),
+                          Text(
+                            player.queue[i].$2,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: _bold,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -380,108 +477,113 @@ class _SongInfoState extends State<_SongInfo> {
                 const Expanded(child: SizedBox()),
             ],
           ),
-        ]),
-      if (credits.isNotEmpty || artist.isNotEmpty)
+        ], color: _exploreSurface),
+      if (player.orderLength > 1)
         _panel([
-          const Text('Credits', style: _sectionTitle),
-          if (credits.isEmpty) _credit(artist, 'Main Artist', null),
-          for (final c in credits)
-            _credit(c.name, c.role, c == lead ? c.id : null),
-        ]),
+          Row(
+            children: [
+              const Expanded(child: Text('Up next', style: _sectionTitle)),
+              TextButton(
+                onPressed: () => _showQueue(context, player),
+                child: const Text('Open queue'),
+              ),
+            ],
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: _Art(player.queue[next].$1, 48),
+            title: Text(
+              player.queue[next].$2,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: Text(
+              player.queue[next].$3,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: const Icon(Icons.play_arrow_rounded, color: _white),
+            onTap: () {
+              if (player.repeat) {
+                player.seek(0);
+              } else {
+                player.next();
+              }
+              moveTo(0);
+            },
+          ),
+        ], color: _nextSurface),
+      if (lead != null) _ArtistSection(player, lead, key: ValueKey(lead.id)),
+      if (song?.description.trim().isNotEmpty == true)
+        _panel([
+          _SongDescription(song!.description.trim(), key: ValueKey(song!.id)),
+        ], color: _descriptionSurface),
       Center(
         child: TextButton.icon(
-          onPressed: () => Navigator.pop(context),
-          icon: const Icon(Icons.keyboard_arrow_down_rounded),
+          onPressed: () => moveTo(0),
+          icon: const Icon(Icons.keyboard_arrow_up_rounded),
           label: const Text('Back to player'),
         ),
       ),
     ];
   }
+}
 
-  Widget _credit(String name, String role, int? id) => Padding(
-    padding: const EdgeInsets.only(top: 14),
-    child: Row(
-      children: [
-        Expanded(
-          child: Column(
+class _SongDescription extends StatefulWidget {
+  const _SongDescription(this.text, {super.key});
+  final String text;
+  @override
+  State<_SongDescription> createState() => _SongDescriptionState();
+}
+
+class _SongDescriptionState extends State<_SongDescription> {
+  bool expanded = false;
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const Text('About this song', style: _sectionTitle),
+      const SizedBox(height: 4),
+      LayoutBuilder(
+        builder: (context, box) {
+          const style = TextStyle(
+            fontSize: 14,
+            height: 1.5,
+            color: Colors.white70,
+          );
+          final measure = TextPainter(
+            text: TextSpan(
+              text: widget.text,
+              style: DefaultTextStyle.of(context).style.merge(style),
+            ),
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+            maxLines: 4,
+          )..layout(maxWidth: box.maxWidth);
+          final long = measure.didExceedMaxLines;
+          measure.dispose();
+          return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                name,
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w500,
+                widget.text,
+                style: style,
+                maxLines: expanded ? null : 4,
+                overflow: expanded
+                    ? TextOverflow.visible
+                    : TextOverflow.ellipsis,
+              ),
+              if (long)
+                TextButton(
+                  onPressed: () => setState(() => expanded = !expanded),
+                  style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                  child: Text(expanded ? 'Show less' : 'See more'),
                 ),
-              ),
-              Text(
-                role,
-                style: const TextStyle(fontSize: 12, color: Color(0xff738594)),
-              ),
             ],
-          ),
-        ),
-        if (id != null) _ArtistFollow(player.api!, id),
-      ],
-    ),
-  );
-}
-
-class _ArtistFollow extends StatefulWidget {
-  const _ArtistFollow(this.api, this.id);
-  final MusicApi api;
-  final int id;
-  @override
-  State<_ArtistFollow> createState() => _ArtistFollowState();
-}
-
-class _ArtistFollowState extends State<_ArtistFollow> {
-  bool? following;
-  bool busy = false;
-  @override
-  void initState() {
-    super.initState();
-    update();
-  }
-
-  Future<void> update() async {
-    if (busy) return;
-    setState(() => busy = true);
-    try {
-      if (following == null) {
-        following = await widget.api.isFollowing(widget.id);
-      } else {
-        await widget.api.setFollowing(widget.id, !following!);
-        following = !following!;
-      }
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not update follow status. Try again.'),
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => OutlinedButton(
-    onPressed: busy ? null : update,
-    style: OutlinedButton.styleFrom(
-      foregroundColor: _ink,
-      side: const BorderSide(color: _ink),
-      minimumSize: const Size(66, 32),
-      padding: const EdgeInsets.symmetric(horizontal: 13),
-    ),
-    child: Text(
-      following == null
-          ? (busy ? '…' : 'Retry')
-          : following!
-          ? 'Following'
-          : 'Follow',
-    ),
+          );
+        },
+      ),
+    ],
   );
 }
 

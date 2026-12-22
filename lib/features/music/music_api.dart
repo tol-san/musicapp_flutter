@@ -73,12 +73,29 @@ const formats = {
 
 typedef Json = Map<String, dynamic>;
 
+typedef ArtistCredit = ({int id, String name, String role, String? imageUrl});
+
+class ArtistProfile {
+  const ArtistProfile({
+    this.imageUrl,
+    this.bio = '',
+    this.username,
+    this.monthlyListeners,
+    this.trackCount,
+    this.albumCount,
+    this.firstReleaseYear,
+  });
+  final String? imageUrl, username;
+  final String bio;
+  final int? monthlyListeners, trackCount, albumCount, firstReleaseYear;
+}
+
 class Track {
   final int id;
   final String title, status, visibility;
   final int? seconds;
   final String artist;
-  final List<({int id, String name, String role})> credits;
+  final List<ArtistCredit> credits;
   final String description;
   final int? albumId, number;
   final Release? album;
@@ -100,6 +117,7 @@ class Track {
             (
               id: row['id'] as int,
               name: row['name'] as String,
+              imageUrl: (row['image_url'] as String?)?.trim(),
               role: row['role'] == 'featured'
                   ? 'Featured Artist'
                   : 'Main Artist',
@@ -117,9 +135,7 @@ class Track {
 }
 
 class MusicApi {
-  MusicApi(this.api, this.storage, {SessionCache? cache, AudioCache? audio})
-    : _cache = cache,
-      _audio = audio;
+  MusicApi(this.api, this.storage, {this._cache, this._audio});
   final SessionCache? _cache;
   final AudioCache? _audio;
   final Dio api, storage;
@@ -224,6 +240,24 @@ class MusicApi {
 
   Future<void> createArtist(String name, String username) =>
       api.post('/artists', data: {'name': name, 'username': username});
+
+  Future<ArtistProfile?> artistProfile(int id) async {
+    try {
+      final data = (await api.get<Json>('/artists/$id')).data;
+      if (data == null || data['id'] != id) return null;
+      return ArtistProfile(
+        username: (data['username'] as String?)?.trim(),
+        monthlyListeners: data['monthly_listeners'] as int?,
+        trackCount: data['track_count'] as int?,
+        albumCount: data['album_count'] as int?,
+        firstReleaseYear: data['first_release_year'] as int?,
+        imageUrl: (data['image_url'] as String?)?.trim(),
+        bio: (data['bio'] as String?)?.trim() ?? '',
+      );
+    } on DioException {
+      return null;
+    }
+  }
 
   Future<SongLyrics?> lyrics(int id) async {
     final key = 'timed-lyrics/$id';

@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musicapp_flutter/features/music/home_page.dart';
@@ -11,6 +15,17 @@ class _Songs extends Catalog {
     (i) => 'Line ${i + 1} from the catalog',
   ).join('\n');
   bool following = false;
+  ArtistProfile? profile;
+  Completer<ArtistProfile?>? pending;
+  String? photo;
+  String description = '';
+  final profiles = <int>[];
+  @override
+  Future<ArtistProfile?> artistProfile(int id) async {
+    profiles.add(id);
+    if (pending != null) return pending!.future;
+    return profile;
+  }
 
   @override
   Future<SongLyrics?> lyrics(int id) async =>
@@ -30,11 +45,12 @@ class _Songs extends Catalog {
       'id': i + 1,
       'title': 'Song $i',
       'artists': 'River',
+      'description': description,
       'status': 'ready',
       'visibility': 'public',
       'duration_sec': 180,
       'artist_details': [
-        {'id': 7, 'name': 'River', 'role': 'main'},
+        {'id': 7, 'name': 'River', 'role': 'main', 'image_url': photo},
         {'id': 9, 'name': 'Sky', 'role': 'featured'},
       ],
     }),
@@ -53,6 +69,170 @@ class _TimedSongs extends _Songs {
 }
 
 void main() {
+  test(
+    'Public artist profile reads photo and bio from the credited ID',
+    () async {
+      final client = Dio();
+      client.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            expect(options.path, '/artists/7');
+            handler.resolve(
+              Response(
+                requestOptions: options,
+                statusCode: 200,
+                data: <String, dynamic>{
+                  'id': 7,
+                  'image_url': 'https://media.example/artist.jpg',
+                  'bio': ' Singer  ',
+                  'monthly_listeners': 16160468,
+                  'track_count': 83,
+                  'album_count': 4,
+                  'first_release_year': 1999,
+                  'tracks': [],
+                },
+              ),
+            );
+          },
+        ),
+      );
+      final api = MusicApi(client, Dio());
+      final profile = (await api.artistProfile(7))!;
+      expect(profile.imageUrl, 'https://media.example/artist.jpg');
+      expect(profile.bio, 'Singer');
+      expect(profile.monthlyListeners, 16160468);
+      expect(profile.trackCount, 83);
+      expect(profile.albumCount, 4);
+      expect(profile.firstReleaseYear, 1999);
+    },
+  );
+
+  testWidgets(
+    'Opening a photo before the artist request completes still loads the bio',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      const url = 'https://media.example/river.jpg';
+      final image = (await t.runAsync(
+        () => createTestImage(width: 128, height: 128),
+      ))!;
+      const key = CachedNetworkImageProvider(url);
+      imageCache.putIfAbsent(
+        key,
+        () =>
+            OneFrameImageStreamCompleter(Future.value(ImageInfo(image: image))),
+      );
+      addTearDown(() => imageCache.evict(key));
+      final api = _Songs()
+        ..photo = url
+        ..pending = Completer<ArtistProfile?>();
+      await t.pumpWidget(
+        MaterialApp(
+          home: HomePage(api: api, audio: Engine()),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('Song 0').last);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 600));
+      await t.pump();
+      final open = find.text('Artist details');
+      await Scrollable.ensureVisible(t.element(open), alignment: .6);
+      await t.pump();
+      await t.tap(open);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 600));
+      expect(find.byType(AppBar), findsOneWidget);
+      api.pending!.complete(
+        const ArtistProfile(bio: 'From the artist', monthlyListeners: 54),
+      );
+      await t.pump();
+      await t.pump();
+      expect(find.text('From the artist'), findsOneWidget);
+      expect(find.text('54'), findsOneWidget);
+      expect(api.profiles, [7]);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('Song descriptions remain visible without credits or a bio', (
+    t,
+  ) async {
+    final api = _Songs()..description = 'Recorded live in Phnom Penh.';
+    await t.pumpWidget(
+      MaterialApp(
+        home: HomePage(api: api, audio: Engine()),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.text('Song 0').last);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 600));
+    await t.pump();
+    expect(find.text('About the artist'), findsNothing);
+    expect(find.text('About this song'), findsOneWidget);
+    expect(find.text(api.description), findsOneWidget);
+    expect(find.text('Credits'), findsNothing);
+    expect(find.text('Main Artist'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'Artist profile and follow control remain available without credits',
+    (t) async {
+      final bio = List.filled(30, 'River is a singer.').join(' ');
+      final api = _Songs()
+        ..profile = ArtistProfile(
+          bio: bio,
+          monthlyListeners: 16160468,
+          trackCount: 83,
+          albumCount: 4,
+          firstReleaseYear: 1999,
+        );
+      await t.pumpWidget(
+        MaterialApp(
+          home: HomePage(api: api, audio: Engine()),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('Song 0').last);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 600));
+      await t.pump();
+      expect(find.text('About the artist'), findsOneWidget);
+      expect(t.widget<Text>(find.text(bio)).maxLines, 4);
+      expect(find.text('16.2M monthly listeners'), findsOneWidget);
+      await t.ensureVisible(find.text('Follow').first);
+      await t.pump();
+      await t.tap(find.text('Follow').first);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 300));
+      expect(find.text('Following'), findsOneWidget);
+      await t.ensureVisible(find.text('See more'));
+      await t.pump();
+      await t.tap(find.text('See more'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 600));
+      await t.pump();
+      expect(t.widget<Text>(find.text(bio)).maxLines, isNull);
+      expect(find.text('16,160,468'), findsOneWidget);
+      await t.scrollUntilVisible(
+        find.text('Artist details'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('83 published tracks'), findsOneWidget);
+      await t.pageBack();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 600));
+      expect(find.text('Show all'), findsNothing);
+      expect(find.text('Credits'), findsNothing);
+      expect(find.text('Featured Artist'), findsNothing);
+      expect(api.profiles, [7]);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
   test('subtitle highlighting stops in gaps and after the final line', () {
     final song = SongLyrics.fromJson({
       'lyrics': 'A\nB',
@@ -115,10 +295,10 @@ void main() {
     }
 
     bool active(int i) =>
-        t.widget<Text>(find.text('Cue $i')).style?.color == Colors.white;
+        t.widget<Text>(find.text('Cue $i').last).style?.color == Colors.white;
     await t.tap(find.text('Song 0').first);
     await settle();
-    await t.tap(find.text('Lyrics'));
+    await t.tap(find.text('Lyrics').hitTestable());
     await settle();
     expect(active(0), isFalse);
     await position(500);
@@ -126,8 +306,11 @@ void main() {
     await position(20500);
     expect(active(0), isFalse);
     expect(active(20), isTrue);
-    expect(t.getTopLeft(find.text('Cue 20')).dy, inInclusiveRange(100, 350));
-    await t.tap(find.text('Lyrics'));
+    expect(
+      t.getTopLeft(find.text('Cue 20').last).dy,
+      inInclusiveRange(100, 350),
+    );
+    await t.tap(find.text('Lyrics').hitTestable());
     await settle();
     expect(find.byTooltip('Share song'), findsOneWidget);
     await position(40500);
@@ -151,7 +334,8 @@ void main() {
     ) async {
       await t.binding.setSurfaceSize(size);
       addTearDown(() => t.binding.setSurfaceSize(null));
-      final api = _Songs();
+      final api = _Songs()
+        ..profile = const ArtistProfile(bio: 'River biography');
       await t.pumpWidget(
         MaterialApp(
           home: HomePage(api: api, audio: Engine()),
@@ -166,11 +350,12 @@ void main() {
       }
 
       await tap(find.text('Song 0').first);
-      await tap(find.text('Lyrics'));
+      await tap(find.text('Lyrics').hitTestable());
+      expect(find.text('About the artist'), findsOneWidget);
       expect(find.text(api.lines), findsOneWidget);
-      await tap(find.byTooltip('Like'));
+      await tap(find.byTooltip('Like').hitTestable());
       expect(api.liked, {1});
-      await tap(find.text('Lyrics'));
+      await tap(find.text('Lyrics').hitTestable());
       expect(find.byTooltip('Share song'), findsOneWidget);
       await tap(find.byTooltip('Pause'));
       expect(find.byTooltip('Play'), findsOneWidget);
@@ -182,16 +367,20 @@ void main() {
       await tap(find.byTooltip('Collapse lyrics'));
       await t.ensureVisible(find.text('Follow'));
       await t.pumpAndSettle();
-      expect(find.text('Featured Artist'), findsOneWidget);
+      expect(find.text('Featured Artist'), findsNothing);
       await tap(find.text('Follow'));
       expect(api.following, isTrue);
       await tap(find.text('Following'));
       expect(api.following, isFalse);
       final song = find.byTooltip('Play Song 1');
-      await t.ensureVisible(song);
+      // Center the track below the pinned player on small screens.
+      await Scrollable.ensureVisible(t.element(song), alignment: .5);
+      await t.pump();
       await tap(song);
       expect(api.requested.last, 2);
-      expect(find.text('Lyrics unavailable for this song.'), findsOneWidget);
+      expect(find.text('Lyrics unavailable for this song.'), findsNothing);
+      expect(find.text('Lyrics'), findsNothing);
+      expect(find.text('Try again'), findsNothing);
       expect(find.text(api.lines), findsNothing);
       expect(t.takeException(), isNull);
     });
