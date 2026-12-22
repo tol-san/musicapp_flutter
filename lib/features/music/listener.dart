@@ -136,7 +136,8 @@ class _Player extends ChangeNotifier {
   String? error;
   // Progress changes should repaint only the two progress bars.
   late final progress = ValueNotifier<double>(seconds.toDouble());
-  Duration? _queuedSeek;
+  ({Duration target, Stopwatch? lyricTap})? _queuedSeek;
+  double? _lyricVolume;
   bool _seeking = false;
   Prefetch? _prefetch;
   DateTime? _sourceExpiry;
@@ -485,6 +486,7 @@ class _Player extends ChangeNotifier {
 
   void fail(int ticket) {
     if (disposed || generation != ticket) return;
+    _restoreLyricVolume();
     _endFade();
     if (loaded &&
         ((usesIOSPlayer && _prefetch != null) ||
@@ -504,6 +506,7 @@ class _Player extends ChangeNotifier {
   // A cached HLS item may fail after opening, including after a long pause
   // that outlives its signed URL. Recover once without restarting the song.
   Future<void> _recoverSource({bool resume = false}) async {
+    _restoreLyricVolume();
     final ticket = ++generation;
     _playOnReady = resume || playing;
     final target = Duration(milliseconds: (progress.value * 1000).round());
@@ -657,13 +660,38 @@ class _Player extends ChangeNotifier {
     }
   }
 
-  Future<void> seek(double value) async {
+  void _restoreLyricVolume() {
+    final volume = _lyricVolume;
+    _lyricVolume = null;
+    if (volume != null) unawaited(audio?.setVolume(volume));
+  }
+
+  Future<void> _rampLyricVolume(AudioPlayer engine, double to, int ms) async {
+    final ticket = generation;
+    final from = engine.volume;
+    final clock = Stopwatch()..start();
+    while (_lyricVolume != null &&
+        ticket == generation &&
+        engine == audio &&
+        !disposed) {
+      final t = math.min(1.0, clock.elapsedMilliseconds / ms);
+      final gain = (1 - math.cos(math.pi * t)) / 2;
+      await engine.setVolume(from + (to - from) * gain);
+      if (t >= 1) break;
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  }
+
+  Future<void> seek(double value, {bool fromLyrics = false}) async {
     if (disposed || (api != null && !loaded)) return;
     progress.value = value;
     seconds = value.floor();
     if (audio == null) return;
     // Rapid taps replace the waiting target without overlapping native seeks.
-    _queuedSeek = Duration(milliseconds: (value * 1000).round());
+    _queuedSeek = (
+      target: Duration(milliseconds: (value * 1000).round()),
+      lyricTap: fromLyrics ? (Stopwatch()..start()) : null,
+    );
     if (_seeking) return;
     final ticket = generation;
     _seeking = true;
@@ -671,14 +699,45 @@ class _Player extends ChangeNotifier {
     _stallTimer = null;
     _updatePrefetch();
     try {
-      while (_queuedSeek != null && ticket == generation && !disposed) {
-        final target = _queuedSeek!;
+      final engine = audio!;
+      bool current() =>
+          !disposed && loaded && ticket == generation && audio == engine;
+      while (_queuedSeek != null && current()) {
+        final request = _queuedSeek!;
         _queuedSeek = null;
-        final seek = audio!.seek(target);
+        final tap = request.lyricTap;
+        if (tap != null) {
+          // Include the gentle dip in the tap window instead of adding latency.
+          const window = Duration(milliseconds: 150);
+          const dip = Duration(milliseconds: 60);
+          if (engine.playing && _lyricVolume == null) {
+            final wait = window - dip - tap.elapsed;
+            if (wait > Duration.zero) await Future<void>.delayed(wait);
+            if (!current() || _queuedSeek != null) continue;
+            if (engine.playing) {
+              _endFade();
+              final volume = engine.volume;
+              _lyricVolume = volume;
+              await _rampLyricVolume(engine, volume * .85, dip.inMilliseconds);
+            }
+          }
+          final remaining = window - tap.elapsed;
+          if (remaining > Duration.zero) await Future<void>.delayed(remaining);
+        }
+        if (!current()) return;
+        // Keep one volume envelope across rapid taps, even during a native seek.
+        if (_queuedSeek != null) continue;
+        final seek = engine.seek(request.target);
         if (usesIOSPlayer && _prefetch != null) {
           await seek.timeout(const Duration(seconds: 12));
         } else {
           await seek;
+        }
+        if (_queuedSeek != null) continue;
+        final volume = _lyricVolume;
+        if (current() && volume != null) {
+          await _rampLyricVolume(engine, volume, 90);
+          if (current()) _lyricVolume = null;
         }
       }
     } catch (_) {
@@ -762,6 +821,7 @@ class _Player extends ChangeNotifier {
   }
 
   Future<void> select(int value) async {
+    _restoreLyricVolume();
     _endFade();
     final opening = _opening;
     _opening = null;
@@ -912,6 +972,7 @@ class _Player extends ChangeNotifier {
   void next() => select(_upNext);
 
   void stopPlayback() {
+    _lyricVolume = null;
     sleepTimer?.cancel();
     sleepTimer = null;
     sleepUntil = null;

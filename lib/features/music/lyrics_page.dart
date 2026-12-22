@@ -47,6 +47,9 @@ class _SongInfoState extends State<_SongInfo> {
   late Future<SongLyrics?> lyrics = _readLyrics();
   bool expanded = false, vinyl = true;
   final scroll = ScrollController();
+  final _playerKey = GlobalKey();
+  final _cardKey = GlobalKey();
+  Rect? _cardBounds;
   Color lyricsTint = _lyricsSurface;
 
   Future<void> _matchCover(String art) async {
@@ -80,6 +83,7 @@ class _SongInfoState extends State<_SongInfo> {
   void didUpdateWidget(_SongInfo oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.index != widget.index) {
+      _cardBounds = null;
       lyricsTint = _lyricsSurface;
       lyrics = _readLyrics();
       expanded = false;
@@ -104,6 +108,16 @@ class _SongInfoState extends State<_SongInfo> {
       duration: const Duration(milliseconds: 340),
       curve: Curves.easeOutCubic,
     );
+  }
+
+  void _openLyrics() {
+    final card = _cardKey.currentContext!.findRenderObject() as RenderBox;
+    final stack = _playerKey.currentContext!.findRenderObject() as RenderBox;
+    setState(() {
+      _cardBounds =
+          card.localToGlobal(Offset.zero, ancestor: stack) & card.size;
+      expanded = true;
+    });
   }
 
   void collapse() => setState(() {
@@ -179,8 +193,8 @@ class _SongInfoState extends State<_SongInfo> {
                 final text = snapshot.connectionState == ConnectionState.done
                     ? snapshot.data
                     : null;
-                final reading = expanded && text != null;
                 return Stack(
+                  key: _playerKey,
                   fit: StackFit.expand,
                   children: [
                     Positioned(
@@ -194,8 +208,8 @@ class _SongInfoState extends State<_SongInfo> {
                       child: Center(
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 600),
-                          child: Offstage(
-                            offstage: reading,
+                          child: ExcludeSemantics(
+                            excluding: expanded,
                             child: Stack(
                               children: [
                                 SingleChildScrollView(
@@ -262,23 +276,54 @@ class _SongInfoState extends State<_SongInfo> {
                         ),
                       ),
                     ),
-                    if (reading)
-                      ColoredBox(
-                        color: lyricsTint,
-                        child: SafeArea(
-                          child: Column(
-                            children: [
-                              _readerHeader(),
-                              Expanded(child: _reader(text)),
-                            ],
-                          ),
-                        ),
-                      ),
+                    if (text != null && _cardBounds != null)
+                      _readerTransition(text, box.biggest),
                   ],
                 );
               },
             );
           },
+        ),
+      ),
+    );
+  }
+
+  Widget _readerTransition(SongLyrics text, Size size) {
+    final bounds = _cardBounds!;
+    final screen = Offset.zero & size;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0.0, end: expanded ? 1.0 : 0.0),
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : Duration(milliseconds: expanded ? 350 : 290),
+      curve: Curves.easeInOutCubic,
+      builder: (context, t, child) {
+        if (t == 0) return const SizedBox.shrink();
+        final rect = Rect.lerp(bounds, screen, t)!;
+        // Keep the reader laid out at full size so lyrics never rewrap mid-flight.
+        return AbsorbPointer(
+          absorbing: t < 1,
+          child: ClipRRect(
+            clipper: _LyricsClipper(rect, 16 * (1 - t)),
+            child: Opacity(
+              opacity: t,
+              child: ColoredBox(
+                color: lyricsTint,
+                child: Transform.translate(
+                  offset: rect.center - screen.center,
+                  child: child,
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+      child: SafeArea(
+        child: Column(
+          children: [
+            _readerHeader(),
+            Expanded(child: _reader(text)),
+          ],
         ),
       ),
     );
@@ -324,11 +369,12 @@ class _SongInfoState extends State<_SongInfo> {
   }
 
   Widget _preview(SongLyrics text) => Material(
+    key: _cardKey,
     color: lyricsTint,
     borderRadius: BorderRadius.circular(16),
     clipBehavior: Clip.antiAlias,
     child: InkWell(
-      onTap: () => setState(() => expanded = true),
+      onTap: _openLyrics,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
         child: Column(
@@ -357,7 +403,7 @@ class _SongInfoState extends State<_SongInfo> {
                 ),
                 IconButton(
                   tooltip: 'Open full lyrics',
-                  onPressed: () => setState(() => expanded = true),
+                  onPressed: _openLyrics,
                   icon: const CircleAvatar(
                     radius: 16,
                     backgroundColor: Colors.black26,
@@ -603,6 +649,20 @@ class _SongInfoState extends State<_SongInfo> {
   }
 }
 
+class _LyricsClipper extends CustomClipper<RRect> {
+  const _LyricsClipper(this.rect, this.radius);
+  final Rect rect;
+  final double radius;
+
+  @override
+  RRect getClip(Size size) =>
+      RRect.fromRectAndRadius(rect, Radius.circular(radius));
+
+  @override
+  bool shouldReclip(_LyricsClipper oldClipper) =>
+      rect != oldClipper.rect || radius != oldClipper.radius;
+}
+
 class _SongDescription extends StatefulWidget {
   const _SongDescription(this.text, {super.key});
   final String text;
@@ -734,6 +794,18 @@ class _TimedLyricsState extends State<_TimedLyrics> {
     if (next >= 0) reveal();
   }
 
+  void seekToLine(int startMs) {
+    resume?.cancel();
+    browsing = false;
+    final previous = active;
+    unawaited(widget.player.seek(startMs / 1000, fromLyrics: true));
+    // A tap on the current line won't trigger a new highlight in sync().
+    if (active == previous) {
+      reveal();
+      WidgetsBinding.instance.scheduleFrame();
+    }
+  }
+
   void reveal({bool animate = true}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || browsing || !scroll.hasClients) return;
@@ -798,23 +870,30 @@ class _TimedLyricsState extends State<_TimedLyrics> {
                 Semantics(
                   key: keys[i],
                   selected: active == i,
-                  child: Padding(
-                    // Keep line positions stable while the highlight moves.
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: AnimatedScale(
-                      alignment: Alignment.centerLeft,
-                      scale: i == active ? 1 : .78,
-                      duration: duration,
-                      curve: _curve,
-                      child: AnimatedDefaultTextStyle(
+                  button: !preview,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: preview ? null : () => seekToLine(cue.startMs),
+                    child: Padding(
+                      // Keep line positions stable while the highlight moves.
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: AnimatedScale(
+                        alignment: Alignment.centerLeft,
+                        scale: i == active ? 1 : .78,
                         duration: duration,
                         curve: _curve,
-                        style: _words.copyWith(
-                          fontSize: preview ? 26 : 28,
-                          height: 1.3,
-                          color: i == active ? _white : const Color(0xb8ffffff),
+                        child: AnimatedDefaultTextStyle(
+                          duration: duration,
+                          curve: _curve,
+                          style: _words.copyWith(
+                            fontSize: preview ? 26 : 28,
+                            height: 1.3,
+                            color: i == active
+                                ? _white
+                                : const Color(0xb8ffffff),
+                          ),
+                          child: Text(cue.text.isEmpty ? '♪' : cue.text),
                         ),
-                        child: Text(cue.text.isEmpty ? '♪' : cue.text),
                       ),
                     ),
                   ),
